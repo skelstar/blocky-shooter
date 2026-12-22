@@ -96,6 +96,7 @@ kbd{font:700 13px/1 Rubik,sans-serif;background:var(--tile);border-radius:6px;pa
 #health[hidden],#match[hidden]{display:none}
 #health i{display:block;height:100%;background:#3ddc84;transition:width .15s}
 #health b{position:absolute;inset:0;text-align:center;font-size:13px;line-height:18px;color:#fff}
+#injuries{position:absolute;bottom:52px;left:0;right:0;text-align:center;font-weight:700;color:#fff;-webkit-text-stroke:4px var(--ink);paint-order:stroke fill}
 #hurt{position:absolute;inset:0;pointer-events:none;opacity:0;box-shadow:inset 0 0 120px 30px #ff3b2f}
 #hurt.on{animation:hurt .35s}
 @keyframes hurt{0%{opacity:.75}100%{opacity:0}}
@@ -170,6 +171,7 @@ input[type=range]{accent-color:var(--coral);width:100%;height:28px}
   <div id="match" hidden><small>First to 5</small><ol id="board"></ol></div>
   <div id="banner" role="status"></div>
   <div id="health" hidden><i id="hpfill"></i><b id="hpnum">100</b></div>
+  <div id="injuries" role="status"></div>
   <div id="hurt"></div>
   <div id="cross"><i></i><i></i><i></i><i></i><i></i>
     <svg id="hitmark" viewBox="0 0 32 32"><path d="M4 4l7 7M28 4l-7 7M4 28l7-7M28 28l-7-7" fill="none"/></svg>
@@ -564,6 +566,10 @@ const BUILDS = [
   { name: 'Slim', chest: .42, waist: .34, depth: .24, arm: .155, leg: .16, head: [.92, 1.06, .92] },
   { name: 'Hero', chest: .7, waist: .42, depth: .34, arm: .24, leg: .2, head: [.94, .94, .94] }
 ];
+/** No injuries. For arms, true means the arm is gone. */
+const HEALTHY = Object.freeze({ torso: false, armL: false, armR: false, legL: false, legR: false });
+const ARM_ZONES = ['armL', 'armR'], LEG_ZONES = ['legL', 'legR'];    // same order as this.arms and this.legs
+const partRay = new THREE.Raycaster();
 class Character {
   constructor() {
     const m = this.mat = {
@@ -575,6 +581,7 @@ class Character {
       accentHalo: haloMaterial('#fff', .3), flame: haloMaterial('#fff', .9)
     };
     this.root = new THREE.Group();
+    this.wounds = HEALTHY;
     this.phase = 0; this.support = 1; this.stance = 1; this.reach = 0; this.flameSize = 0; this.recoil = 0; this.pop = 0;
 
     // Hips: a plain block that hides the leg joints
@@ -592,25 +599,58 @@ class Character {
       this.pads.push({ group: sp, light: this.lightPad(sp, s), heavy: this.heavyPad(sp, s) });
     }
     BUILDS.forEach((b, i) => {
-      const part = (...args) => this.shapes[i].push(add(...args));
-      part(hips, brick(b.waist * .97, .2, b.depth * .95), m.pants, 0, -.01);
-      part(torso, brick(b.waist, .72, b.depth, b.chest / b.waist), m.primary, 0, .27);
-      part(torso, brick(b.waist * 1.05, .09, b.depth * 1.08, 1, 1, .015), m.trim, 0, -.05);
-      part(torso, brick(.15, .15, .05, 1, 1, .012), m.accent, 0, .5, b.depth / 2 + .01);
+      const part = (zone, ...args) => { const mesh = add(...args); mesh.userData.zone = zone; this.shapes[i].push(mesh); };
+      part('torso', hips, brick(b.waist * .97, .2, b.depth * .95), m.pants, 0, -.01);
+      part('torso', torso, brick(b.waist, .72, b.depth, b.chest / b.waist), m.primary, 0, .27);
+      part('torso', torso, brick(b.waist * 1.05, .09, b.depth * 1.08, 1, 1, .015), m.trim, 0, -.05);
+      part('torso', torso, brick(.15, .15, .05, 1, 1, .012), m.accent, 0, .5, b.depth / 2 + .01);
       for (let k = 0; k < 2; k++) {
-        const a = b.arm, l = b.leg;
-        part(this.arms[k], brick(a, .42, a * 1.05), m.primary, 0, -.09);
-        part(this.elbows[k], brick(a * .97, .3, a), m.primary, 0, -.13);
-        part(this.elbows[k], brick(a * 1.1, .07, a * 1.13, 1, 1, .015), m.trim, 0, -.26);
-        part(this.elbows[k], brick(a * .92, .14, a * .95), m.skin, 0, -.35);
-        part(this.legs[k], brick(l, .43, l * 1.05), m.pants, 0, -.155);
-        part(this.knees[k], brick(l * .97, .29, l), m.pants, 0, -.105);
-        part(this.knees[k], brick(l * 1.08, .17, l * 1.35), m.trim, 0, -.295, l * .13);
+        const a = b.arm, l = b.leg, arm = ARM_ZONES[k], leg = LEG_ZONES[k];
+        part(arm, this.arms[k], brick(a, .42, a * 1.05), m.primary, 0, -.09);
+        part(arm, this.elbows[k], brick(a * .97, .3, a), m.primary, 0, -.13);
+        part(arm, this.elbows[k], brick(a * 1.1, .07, a * 1.13, 1, 1, .015), m.trim, 0, -.26);
+        part(arm, this.elbows[k], brick(a * .92, .14, a * .95), m.skin, 0, -.35);
+        part(leg, this.legs[k], brick(l, .43, l * 1.05), m.pants, 0, -.155);
+        part(leg, this.knees[k], brick(l * .97, .29, l), m.pants, 0, -.105);
+        part(leg, this.knees[k], brick(l * 1.08, .17, l * 1.35), m.trim, 0, -.295, l * .13);
       }
     });
     this.helmets = [this.recon(), this.trooper(), this.hood(), this.mecha(), this.face()];
     this.gear = [null, this.jetpack(), this.cape(), this.radar()];
+    // Everything a bolt can hit, tagged with its body part (collected before the blaster exists)
+    const tag = (group, zone) => group?.traverse(o => { if (o.isMesh) o.userData.zone = zone; });
+    this.helmets.forEach(h => tag(h, 'head'));
+    this.gear.forEach(g => tag(g, 'torso'));
+    this.pads.forEach((p, k) => tag(p.group, ARM_ZONES[k]));
+    this.hitParts = [];
+    this.root.traverse(o => { if (o.userData.zone) this.hitParts.push(o); });
     this.buildGun();
+  }
+
+  /** First visible body part along a ray: {t, zone}, or null. */
+  rayParts(o, d) {
+    const shown = part => { for (let n = part; n !== this.root; n = n.parent) if (!n.visible) return false; return true; };
+    partRay.set(o, d);
+    const found = partRay.intersectObjects(this.hitParts.filter(shown), false)[0];
+    return found ? { t: found.distance, zone: found.object.userData.zone } : null;
+  }
+
+  /** Apply injuries. Returns loose copies of any arms that have just come off. */
+  setWounds(w) {
+    const before = this.wounds; this.wounds = w;
+    // The blaster moves to the left hand if the right arm is gone
+    const hand = !w.armR ? 1 : !w.armL ? 0 : -1;
+    if (hand >= 0 && this.gun.parent !== this.elbows[hand]) { this.elbows[hand].add(this.gun); this.gun.rotation.y = 0; }
+    const severed = [];
+    ARM_ZONES.forEach((zone, k) => {
+      if (w[zone] && !before[zone]) {
+        const arm = this.arms[k], loose = arm.clone(true);
+        arm.updateWorldMatrix(true, false); arm.matrixWorld.decompose(loose.position, loose.quaternion, loose.scale);
+        severed.push(loose);
+      }
+      this.arms[k].visible = this.pads[k].group.visible = !w[zone];
+    });
+    return severed;
   }
 
   /* --- Heads (all face +Z). Each one is a big cube plus a few bold shapes --- */
@@ -772,10 +812,19 @@ class Character {
 
     // Body: bob, lean, and twist the hips toward the way we are walking
     const bob = s.grounded ? Math.abs(cw) * .06 * amp - .05 * amp : 0;
-    this.hips.position.y = damp(this.hips.position.y, .81 + bob + Math.sin(T * 2) * .006, J, dt);
+    // Limp: drop onto the bad leg while it carries the weight
+    const w = this.wounds;
+    let dip = 0, tilt = 0;
+    if (s.grounded) LEG_ZONES.forEach((zone, i) => {
+      if (!w[zone]) return;
+      const d = i ? -1 : 1, load = Math.max(0, -cw * d * s.stride) * moving;
+      dip += load * .13; tilt -= load * .16 * d;
+    });
+    this.hips.position.y = damp(this.hips.position.y, .81 + bob - dip + Math.sin(T * 2) * .006, J, dt);
+    this.hips.rotation.z = damp(this.hips.rotation.z, tilt, J, dt);
     this.hips.rotation.y = dampAngle(this.hips.rotation.y, s.twist * moving, 12, dt);
     const lean = s.ready ? .05 : .05 + run * .22;
-    set(this.torso, s.grounded ? lean * Math.max(moving, .4) : .08);
+    set(this.torso, (s.grounded ? lean * Math.max(moving, .4) : .08) + (w.torso ? .32 : 0));    // hunched if hit in the body
     // Locker stance (fold = 1): chest side-on, blaster across the body in both hands.
     // In play (fold = 0) the right arm reaches out so the blaster is visible past the shoulder.
     this.stance = damp(this.stance, s.ready ? s.fold : 0, 14, dt);
@@ -791,8 +840,9 @@ class Character {
     for (let i = 0; i < 2; i++) {
       const d = i ? -1 : 1;
       if (s.grounded) {
-        set(this.legs[i], -sw * d * amp - amp * .1);
-        set(this.knees[i], .06 + amp * (.2 + 1.35 * Math.max(0, cw * d * s.stride)));
+        const stiff = w[LEG_ZONES[i]] ? .3 : 1;       // an injured leg drags
+        set(this.legs[i], (-sw * d * amp - amp * .1) * stiff);
+        set(this.knees[i], .06 + amp * (.2 + 1.35 * Math.max(0, cw * d * s.stride)) * stiff);
         this.legs[i].rotation.z = damp(this.legs[i].rotation.z, d * .1 * (1 - moving), 12, dt);
       } else {                          // jump tuck, opening up while falling
         const up = clamp(s.vy / 10, -1, 1);
@@ -812,6 +862,14 @@ class Character {
     this.recoil = damp(this.recoil, 0, 18, dt);
     this.gun.position.y = -.35 + this.recoil * .07;
 
+    // Gun arm gone: the left arm does the aiming instead
+    if (this.gun.parent === this.elbows[0]) {
+      const shoulder = s.ready ? damp(this.arms[0].rotation.x, lerp(.2 - s.pitch * .5, -.7 - s.pitch * .7, s.fold), J, dt) : .15 - sw * .75 * amp;
+      this.arms[0].rotation.set(shoulder, .32 * this.reach, 0, 'YXZ');
+      set(this.elbows[0], s.ready ? wanted - shoulder : -1.25);
+      this.gun.rotation.y = -this.arms[0].rotation.y;
+    }
+
     // Left arm: swings while moving; in the Locker it holds the foregrip using two-bone IK
     this.support = damp(this.support, s.ready ? s.fold : 0, 14, dt);
     const swingX = -sw * .95 * amp - .1, swingElbow = -.35 - run * .95;
@@ -822,11 +880,13 @@ class Character {
     const bend = PI - Math.acos(clamp((A * A + B * B - dist * dist) / (2 * A * B), -1, 1));
     _b.set(0, -(A + B * Math.cos(bend)), B * Math.sin(bend)).normalize();
     _q2.setFromUnitVectors(_b, _a.normalize());
-    this.arms[0].quaternion.copy(_q1).slerp(_q2, this.support);
-    this.elbows[0].rotation.x = lerp(swingElbow, -bend, this.support);
+    if (this.gun.parent !== this.elbows[0]) {
+      this.arms[0].quaternion.copy(_q1).slerp(_q2, this.support);
+      this.elbows[0].rotation.x = lerp(swingElbow, -bend, this.support);
+    }
 
     // Shoulder armor follows part of the arm motion
-    this.pads[0].group.rotation.x = clamp(lerp(swingX, -.7, this.support) * .3, -.4, .4);
+    this.pads[0].group.rotation.x = clamp((this.gun.parent === this.elbows[0] ? this.arms[0].rotation.x : lerp(swingX, -.7, this.support)) * .3, -.4, .4);
     this.pads[1].group.rotation.x = clamp(this.arms[1].rotation.x * .3, -.4, .4);
 
     // Gear: cape sway, jet flames, radar sweep
@@ -1164,13 +1224,15 @@ function stepPlayer(dt) {
   let mx = -Math.sin(aim.yaw) * fwd + Math.cos(aim.yaw) * side, mz = -Math.cos(aim.yaw) * fwd - Math.sin(aim.yaw) * side;
   const len = Math.hypot(mx, mz); if (len) { mx /= len; mz /= len; }
   const busy = mouse.fire || shot.hold > 0 || mouse.zoom;
-  const sprint = len > 0 && down('ShiftLeft', 'ShiftRight') && !busy;
-  const top = sprint ? 10.5 : mouse.zoom ? 4 : 6.5, rate = p.grounded ? 14 : 4.5;
+  const w = net.me.hurt, legs = w.legL + w.legR;           // how many legs are injured
+  const sprint = len > 0 && down('ShiftLeft', 'ShiftRight') && !busy && !legs && !w.torso;
+  const slow = Math.max(.3, [1, .65, .4][legs] * (w.torso ? .45 : 1));
+  const top = (sprint ? 10.5 : mouse.zoom ? 4 : 6.5) * slow, rate = p.grounded ? 14 : 4.5;
   v.x = damp(v.x, mx * top, rate, dt); v.z = damp(v.z, mz * top, rate, dt);
 
   // Jump, with a little forgiveness for early or late presses
   p.jumpBuffer -= dt; p.coyote = p.grounded ? .1 : p.coyote - dt;
-  if (p.jumpBuffer > 0 && p.coyote > 0) { v.y = 10.2; p.grounded = false; p.coyote = p.jumpBuffer = 0; sfx('jump'); }
+  if (p.jumpBuffer > 0 && p.coyote > 0) { v.y = [10.2, 8, 6.5][legs]; p.grounded = false; p.coyote = p.jumpBuffer = 0; sfx('jump'); }
 
   v.y = Math.max(v.y - GRAVITY * dt, -32);
   p.pos.x += v.x * dt; p.pos.z += v.z * dt; pushOut(p.pos);
@@ -1402,12 +1464,16 @@ function updateHud() {
   $('sAcc').textContent = (stats.shots ? Math.min(100, Math.round(stats.hits / stats.shots * 100)) : 0) + '%';
 }
 
-/** A player is hit-tested as three stacked spheres: legs, body, head. */
+/** Players are hit-tested against their actual body parts. `hitZone` is the part the last hit landed on. */
 const _h = V();
+let hitZone = 'torso';
 function rayPlayer(o, d, peer) {
-  let best = Infinity;
-  for (const [y, r] of [[.4, .38], [.95, .45], [1.55, .36]]) best = Math.min(best, raySphere(o, d, _h.copy(peer.body.root.position).setY(peer.body.root.position.y + y), r));
-  return best;
+  // Cheap check first: does the ray come anywhere near this player?
+  _h.copy(peer.body.root.position).setY(peer.body.root.position.y + 1);
+  if (_h.distanceTo(o) > 1.6 && raySphere(o, d, _h, 1.6) === Infinity) return Infinity;
+  const found = peer.body.rayParts(o, d);
+  if (!found) return Infinity;
+  hitZone = found.zone; return found.t;
 }
 
 /** Ray from the exact screen center to the first thing it touches. */
@@ -1420,7 +1486,7 @@ function findTarget() {
   for (const d of drones) if (d.alive && d.grow > .4) {
     const t = raySphere(_c, camDir, d.g.position, d.radius); if (t < best) { best = t; target.drone = d; }
   }
-  for (const p of net.targets()) { const t = rayPlayer(_c, camDir, p); if (t < best) { best = t; target.peer = p; target.drone = null; } }
+  for (const p of net.targets()) { const t = rayPlayer(_c, camDir, p); if (t < best) { best = t; target.peer = p; target.zone = hitZone; target.drone = null; } }
   target.point.copy(_c).addScaledVector(camDir, best);
   // Could the muzzle actually reach that point?
   hero.muzzle.getWorldPosition(_b); _d.copy(target.point).sub(_b); const len = _d.length(); _d.divideScalar(len);
@@ -1429,7 +1495,14 @@ function findTarget() {
 function fire() {
   const b = bolts.find(x => !x.live) || bolts[0];
   hero.muzzle.getWorldPosition(b.from);
-  b.end.copy(target.point); b.drone = target.drone; b.peer = target.peer; b.ghost = false; b.g.children[1].material = boltGlow;
+  b.end.copy(target.point); b.drone = target.drone; b.peer = target.peer; b.zone = target.zone; b.ghost = false; b.g.children[1].material = boltGlow;
+  // A lost arm makes the aim wander, more so when shooting with the wrong hand
+  const w = net.me.hurt, wobble = w.armR ? .045 : w.armL ? .022 : 0;
+  if (wobble) {
+    _d.copy(b.end).sub(b.from); const len = _d.length(); _d.divideScalar(len || 1);
+    _d.x += rand(-wobble, wobble); _d.y += rand(-wobble, wobble); _d.z += rand(-wobble, wobble);
+    b.end.copy(b.from).addScaledVector(_d.normalize(), len + 4); b.drone = b.peer = null;   // hits whatever is in the way
+  }
   // If the barrel is poking into a wall, start from the chest side of it
   _a.copy(player.pos).setY(player.pos.y + 1.35); _d.copy(b.from).sub(_a); const reach = _d.length(); _d.divideScalar(reach);
   const wall = rayWorld(_a, _d, reach);
@@ -1454,8 +1527,9 @@ function updateShooting(dt) {
   if (state === 'play') {
     findTarget();
     if (mouse.fire) shot.hold = .5;
+    const w = net.me.hurt, armless = w.armL && w.armR;
     // Wait a blink for the hero to turn if they were running another way
-    if (mouse.fire && !net.dead && shot.cool <= 0 && Math.abs(wrap(player.yaw - aim.yaw - PI)) < .45) { shot.cool = .115; fire(); }
+    if (mouse.fire && !net.dead && !armless && shot.cool <= 0 && Math.abs(wrap(player.yaw - aim.yaw - PI)) < .45) { shot.cool = w.armR ? .23 : .115; fire(); }
     const x = $('cross');
     x.style.setProperty('--gap', (6 + clamp(player.speed, 0, 11) * .9 + (player.grounded ? 0 : 6) + shot.spread * 9 - (mouse.zoom ? 2 : 0)).toFixed(1) + 'px');
     x.classList.toggle('target', !!(target.drone || target.peer) && !target.blocked); x.classList.toggle('blocked', target.blocked);
@@ -1466,13 +1540,13 @@ function updateShooting(dt) {
     _d.copy(b.end).sub(b.pos); const left = _d.length(), step = 95 * dt; _d.divideScalar(left || 1);
     // A drone may also fly into the bolt's path
     let struck = null, at = Math.min(step, left);
-    let victim = null;
-    if (!b.ghost) for (const p of net.targets()) if (p !== b.peer) { const t = rayPlayer(b.pos, _d, p); if (t < at) { at = t; victim = p; } }
+    let victim = null, zone = b.zone;
+    if (!b.ghost) for (const p of net.targets()) if (p !== b.peer) { const t = rayPlayer(b.pos, _d, p); if (t < at) { at = t; victim = p; zone = hitZone; } }
     if (!b.ghost) for (const d of drones) if (d.alive && d !== b.drone) { const t = raySphere(b.pos, _d, d.g.position, d.radius * .9); if (t < at) { at = t; struck = d; } }
     b.pos.addScaledVector(_d, at);
     if (struck || victim || left <= step) {
       b.live = b.g.visible = false; const d = struck || (victim ? null : b.drone), p = d ? null : victim || b.peer;
-      if (p) { net.hit(p); burst(b.pos, '#ff4438', 8, 4); }
+      if (p) { net.hit(p, zone); burst(b.pos, '#ff4438', 8, 4); }
       else if (d) d.hit(b.pos); else if (left < 200) burst(b.pos, b.g.children[1].material.color.getStyle(), 5, 3.5);
       continue;
     }
@@ -1537,7 +1611,8 @@ function frame(now) {
    Only when the page comes from the game server; opened as a file it plays solo. */
 const net = (() => {
   const peers = new Map();              // id -> {id, name, state, body, tag, hp, kills, dead}
-  const me = { id: 0, hp: 100, kills: 0, dead: false, shield: 0 };
+  const me = { id: 0, hp: 100, kills: 0, dead: false, shield: 0, hurt: HEALTHY };
+  const loose = [];                     // arms that have come off, tumbling to the ground
   const ghosts = new Map();             // bolt materials for other players' blaster colors
   // Start points around the arena; you reappear at the one farthest from everyone else
   const SPAWNS = [[0, 0, 24], [-20, 0, 10], [20, 0, 10], [0, 0, -14], [-17, 0, -14], [17, 0, -6], [-8, 0, 24]];
@@ -1594,10 +1669,39 @@ const net = (() => {
     scene.remove(p.body.root); p.tag.material.map.dispose(); p.tag.material.dispose(); Object.values(p.body.mat).forEach(m => m.dispose());
     peers.delete(id);
   }
-  function setStats({ id, hp, kills, dead }) {
+  /** Show a player's injuries, dropping any arm that has just come off. */
+  function setHurt(p, hurt) {
+    const w = Object.fromEntries(Object.keys(HEALTHY).map(k => [k, !!hurt?.[k]]));
+    const body = p === me ? hero : p.body, shown = p === me ? state !== 'locker' : p.state?.in;
+    p.hurt = w;
+    for (const arm of body.setWounds(w)) {
+      if (!shown) continue;
+      scene.add(arm);
+      loose.push({ arm, life: 8, v: V(rand(-3, 3), rand(3, 6), rand(-3, 3)), spin: V(rand(-9, 9), rand(-9, 9), rand(-9, 9)) });
+      burst(arm.position, '#ff4438', 14, 5);
+    }
+    if (p !== me) return;
+    const legs = w.legL + w.legR;
+    $('injuries').textContent = [
+      w.torso && 'Badly winded', legs === 2 ? 'Both legs hurt' : legs && 'Limping',
+      w.armL && w.armR ? 'No arms: you cannot shoot' : w.armR ? 'Lost your right arm' : w.armL && 'Lost your left arm'
+    ].filter(Boolean).join(' · ');
+  }
+  function updateLoose(dt) {
+    for (let i = loose.length - 1; i >= 0; i--) {
+      const part = loose[i], { arm, v, spin } = part;
+      if ((part.life -= dt) <= 0) { scene.remove(arm); loose.splice(i, 1); continue; }
+      v.y -= GRAVITY * dt; arm.position.addScaledVector(v, dt);
+      const floor = groundAt(arm.position) + .12;
+      if (arm.position.y <= floor) { arm.position.y = floor; v.set(0, 0, 0); arm.rotation.set(PI / 2, arm.rotation.y, 0); }
+      else { arm.rotation.x += spin.x * dt; arm.rotation.y += spin.y * dt; arm.rotation.z += spin.z * dt; }
+    }
+  }
+  function setStats({ id, hp, kills, dead, hurt }) {
     const p = id === me.id ? me : peers.get(id); if (!p) return;
     if (p === me && hp < me.hp) { shake = 1.2; sfx('hit'); $('hurt').classList.remove('on'); void $('hurt').offsetWidth; $('hurt').classList.add('on'); }
     p.hp = num(hp, 0, 100); p.kills = num(kills, 0, 99); p.dead = !!dead;
+    setHurt(p, hurt);
     if (p !== me && p.tag) { drawTag(p.tag.material.map.image, p.name, p.hp); p.tag.material.map.needsUpdate = true; }
     scoreboard();
   }
@@ -1616,23 +1720,23 @@ const net = (() => {
     b.drone = b.peer = null; b.ghost = true; b.live = true; b.g.visible = false; b.g.children[1].material = ghosts.get(color);
     p.body.recoil = 1;
   }
-  function upsert({ id, name, look: theirs, state: s, hp, kills, dead }) {
+  function upsert({ id, name, look: theirs, state: s, hp, kills, dead, hurt }) {
     let p = peers.get(id);
-    if (!p) { p = { id, hp: 100, kills: 0, dead: false, body: new Character(), name: null, tag: null, state: null }; p.body.root.visible = false; scene.add(p.body.root); peers.set(id, p); }
+    if (!p) { p = { id, hp: 100, kills: 0, dead: false, hurt: HEALTHY, body: new Character(), name: null, tag: null, state: null }; p.body.root.visible = false; scene.add(p.body.root); peers.set(id, p); }
     name = String(name).slice(0, 16);
     if (p.name !== name) {
       if (p.tag) { p.body.root.remove(p.tag); p.tag.material.map.dispose(); p.tag.material.dispose(); }
       p.name = name; p.tag = nameTag(name, p.hp); p.body.root.add(p.tag);
     }
     p.look = cleanLook(theirs || {}); p.body.setLook(p.look);
-    setPeerState(p, s); setStats({ id, hp: hp ?? p.hp, kills: kills ?? p.kills, dead: dead ?? p.dead }); refresh();
+    setPeerState(p, s); setStats({ id, hp: hp ?? p.hp, kills: kills ?? p.kills, dead: dead ?? p.dead, hurt: hurt ?? p.hurt }); refresh();
   }
   function connect() {
     ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
     ws.onopen = () => { online = true; post({ type: 'hello', name: myName(), look }); refresh(); };
     ws.onmessage = (e) => {
       let m; try { m = JSON.parse(e.data); } catch { return; }
-      if (m.type === 'welcome') { me.id = m.id; Object.assign(me, { hp: 100, kills: 0, dead: false }); m.players.forEach(upsert); scoreboard(); }
+      if (m.type === 'welcome') { me.id = m.id; Object.assign(me, { hp: 100, kills: 0, dead: false }); setHurt(me, HEALTHY); m.players.forEach(upsert); scoreboard(); }
       else if (m.type === 'player') upsert(m);
       else if (m.type === 'state') { const p = peers.get(m.id); if (p) setPeerState(p, m.state); }
       else if (m.type === 'left') { remove(m.id); refresh(); scoreboard(); }
@@ -1644,11 +1748,12 @@ const net = (() => {
         if (p) burst(_h.copy(p.body.root.position).setY(p.body.root.position.y + 1), p.look.primary, 40, 9);
         else burst(_h.copy(player.pos).setY(player.pos.y + 1), look.primary, 40, 9);
         sfx('boom');
-        if (m.id === me.id) say(`${nameOf(m.by)} got you!`); else if (m.by === me.id) say(`You got ${nameOf(m.id)}!`); else say(`${nameOf(m.by)} got ${nameOf(m.id)}`);
+        const head = m.head ? 'Headshot! ' : '';
+        if (m.id === me.id) say(`${head}${nameOf(m.by)} got you!`); else if (m.by === me.id) say(`${head}You got ${nameOf(m.id)}!`); else say(`${head}${nameOf(m.by)} got ${nameOf(m.id)}`);
       } else if (m.type === 'win') say(m.id === me.id ? 'You win!' : `${nameOf(m.id)} wins!`, 6);
       else if (m.type === 'reset') say('New match: first to 5');
     };
-    ws.onclose = () => { online = false; [...peers.keys()].forEach(remove); Object.assign(me, { hp: 100, kills: 0, dead: false }); refresh(); scoreboard(); setTimeout(connect, 3000); };
+    ws.onclose = () => { online = false; [...peers.keys()].forEach(remove); Object.assign(me, { hp: 100, kills: 0, dead: false }); setHurt(me, HEALTHY); refresh(); scoreboard(); setTimeout(connect, 3000); };
   }
   function update(dt) {
     sendWait -= dt;
@@ -1660,6 +1765,7 @@ const net = (() => {
       } });
     }
     me.shield = Math.max(0, me.shield - dt);
+    updateLoose(dt);
     if (banner > 0 && (banner -= dt) <= 0) $('banner').textContent = '';
     for (const { body, state: s, dead } of peers.values()) {
       body.root.visible = !!s?.in && !dead;
@@ -1678,7 +1784,7 @@ const net = (() => {
     get dead() { return me.dead; },
     targets: () => [...peers.values()].filter(hittable),
     shot: (from, to) => post({ type: 'shot', from: from.toArray(), to: to.toArray() }),
-    hit: (p) => post({ type: 'hit', id: p.id })
+    hit: (p, zone) => post({ type: 'hit', id: p.id, zone })
   };
 })();
 
