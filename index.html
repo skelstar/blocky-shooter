@@ -551,7 +551,7 @@ class Character {
     this.phase = 0; this.support = 1; this.stance = 1; this.reach = 0; this.flameSize = 0; this.recoil = 0; this.pop = 0;
 
     // Hips: a plain block that hides the leg joints
-    const hips = this.hips = pivot(this.root, 0, .95, 0);
+    const hips = this.hips = pivot(this.root, 0, .81, 0);
     const torso = this.torso = pivot(hips, 0, .12, 0);
     const head = this.head = pivot(torso, 0, .64, 0);
     this.gearRoot = pivot(torso);
@@ -560,7 +560,7 @@ class Character {
     for (const s of [1, -1]) {                // index 0 = left at +X, 1 = right at -X
       const arm = pivot(torso, 0, .5, 0), leg = pivot(hips, 0, -.08, 0);
       this.arms.push(arm); this.elbows.push(pivot(arm, 0, -.3, 0));
-      this.legs.push(leg); this.knees.push(pivot(leg, 0, -.41, 0));
+      this.legs.push(leg); this.knees.push(pivot(leg, 0, -.34, 0));
       const sp = pivot(torso, 0, .5, 0);
       this.pads.push({ group: sp, light: this.lightPad(sp, s), heavy: this.heavyPad(sp, s) });
     }
@@ -576,9 +576,9 @@ class Character {
         part(this.elbows[k], brick(a * .97, .3, a), m.primary, 0, -.13);
         part(this.elbows[k], brick(a * 1.1, .07, a * 1.13, 1, 1, .015), m.trim, 0, -.26);
         part(this.elbows[k], brick(a * .92, .14, a * .95), m.skin, 0, -.35);
-        part(this.legs[k], brick(l, .5, l * 1.05), m.pants, 0, -.19);
-        part(this.knees[k], brick(l * .97, .36, l), m.pants, 0, -.14);
-        part(this.knees[k], brick(l * 1.08, .17, l * 1.35), m.trim, 0, -.365, l * .13);
+        part(this.legs[k], brick(l, .43, l * 1.05), m.pants, 0, -.155);
+        part(this.knees[k], brick(l * .97, .29, l), m.pants, 0, -.105);
+        part(this.knees[k], brick(l * 1.08, .17, l * 1.35), m.trim, 0, -.295, l * .13);
       }
     });
     this.helmets = [this.recon(), this.trooper(), this.hood(), this.mecha(), this.face()];
@@ -745,7 +745,7 @@ class Character {
 
     // Body: bob, lean, and twist the hips toward the way we are walking
     const bob = s.grounded ? Math.abs(cw) * .06 * amp - .05 * amp : 0;
-    this.hips.position.y = damp(this.hips.position.y, .95 + bob + Math.sin(T * 2) * .006, J, dt);
+    this.hips.position.y = damp(this.hips.position.y, .81 + bob + Math.sin(T * 2) * .006, J, dt);
     this.hips.rotation.y = dampAngle(this.hips.rotation.y, s.twist * moving, 12, dt);
     const lean = s.ready ? .05 : .05 + run * .22;
     set(this.torso, s.grounded ? lean * Math.max(moving, .4) : .08);
@@ -856,12 +856,12 @@ const look = loadLook();
 
 const TABS = [
   // id, label, camera framing {yaw, dist, h}
-  { id: 'body', label: 'Body', view: { yaw: -.45, dist: 4.4, h: 1.05 } },
-  { id: 'helmet', label: 'Helmet', view: { yaw: -.45, dist: 2.7, h: 1.62 } },
-  { id: 'gear', label: 'Gear', view: { yaw: PI - .55, dist: 4, h: 1.2 } },
-  { id: 'shoulders', label: 'Shoulders', view: { yaw: -.3, dist: 3, h: 1.45 } },
-  { id: 'colors', label: 'Colors', view: { yaw: -.45, dist: 4.4, h: 1.05 } },
-  { id: 'blaster', label: 'Blaster', view: { yaw: -1.05, dist: 3, h: 1.2 } }
+  { id: 'body', label: 'Body', view: { yaw: -.45, dist: 4.4, h: .97 } },
+  { id: 'helmet', label: 'Helmet', view: { yaw: -.45, dist: 2.7, h: 1.48 } },
+  { id: 'gear', label: 'Gear', view: { yaw: PI - .55, dist: 4, h: 1.08 } },
+  { id: 'shoulders', label: 'Shoulders', view: { yaw: -.3, dist: 3, h: 1.31 } },
+  { id: 'colors', label: 'Colors', view: { yaw: -.45, dist: 4.4, h: .97 } },
+  { id: 'blaster', label: 'Blaster', view: { yaw: -1.05, dist: 3, h: 1.06 } }
 ];
 const orbit = { yaw: -.45, pitch: -.1, dist: 4.4, h: 1.05, goal: { dist: 4.4, h: 1.05, yaw: null }, idle: 0 };
 let activeTab = 'body';
@@ -972,10 +972,10 @@ function drawThumbs(dt) {
   renderer.setScissorTest(true);
   renderer.setViewport(0, 0, w / ratio, h / ratio); renderer.setScissor(0, 0, w / ratio, h / ratio);
   const shots = {
-    build: [[1.5, 1.7, 5], [0, 1.12, 0]],
-    helmet: [[1, 2.05, 2.2], [0, 1.99, 0]],
-    gear: [[1.9, 2.1, -3.7], [0, 1.32, 0]],
-    shoulders: [[-.5, 1.95, 3], [0, 1.6, 0]]
+    build: [[1.5, 1.6, 4.7], [0, 1.05, 0]],
+    helmet: [[1, 1.91, 2.2], [0, 1.85, 0]],
+    gear: [[1.9, 1.96, -3.7], [0, 1.18, 0]],
+    shoulders: [[-.5, 1.81, 3], [0, 1.46, 0]]
   };
   for (const t of thumbs) {
     model.setLook({ ...look, [t.slot]: t.index });
