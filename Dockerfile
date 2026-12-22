@@ -1,0 +1,9 @@
+FROM node:24-alpine
+WORKDIR /app/server
+COPY server/package.json server/package-lock.json ./
+RUN npm ci --omit=dev
+COPY server/server.js ./
+COPY index.html ../
+USER node
+EXPOSE 3000
+CMD ["node", "server.js"]

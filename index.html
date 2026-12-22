@@ -31,6 +31,12 @@ h1,h2{font-family:var(--display);font-weight:400;margin:0;line-height:1.05}
   transition:transform .55s cubic-bezier(.2,.8,.2,1),opacity .35s;
 }
 body:not([data-state=locker]) #locker{transform:translateX(calc(100% + 32px));opacity:0;pointer-events:none}
+#lobby{padding:0 22px 10px;display:grid;gap:4px;font-size:13px}
+#lobby[hidden]{display:none}
+#pname{font:inherit;padding:4px 8px;border:2px solid var(--line);border-radius:8px;width:150px;color:var(--ink)}
+#netstatus{color:var(--soft)}
+#who{display:flex;flex-wrap:wrap;gap:4px;list-style:none;margin:0;padding:0;max-height:56px;overflow-y:auto}
+#who li{background:var(--tile);border-radius:8px;padding:2px 8px}
 #locker header{padding:20px 22px 12px}
 #locker h1{font-size:36px}
 #locker header p{margin:4px 0 0;color:var(--soft)}
@@ -126,6 +132,11 @@ input[type=range]{accent-color:var(--coral);width:100%;height:28px}
 <!-- Character Locker -->
 <aside id="locker" aria-label="Character Locker">
   <header><h1>Character Locker</h1><p>Drag to spin your trooper.</p></header>
+  <section id="lobby" aria-label="Lobby">
+    <label>Your name <input id="pname" maxlength="16" autocomplete="off" spellcheck="false"></label>
+    <span id="netstatus" role="status"></span>
+    <ul id="who"></ul>
+  </section>
   <div class="tabs" role="tablist" id="tabs"></div>
   <div class="panes" id="panes"></div>
   <footer>
@@ -840,17 +851,18 @@ const SKINS = [  // name, body, glow
 const DEFAULT_LOOK = { build: 0, skin: '#f5c19a', hair: '#6b3f22', helmet: 4, gear: 1, shoulders: 1, primary: '#2e8bff', trim: '#ffffff', accent: '#fff04a', gunBody: '#ffffff', gunGlow: '#ff9d2e' };
 
 /** Load the saved look, ignoring anything that is missing or not valid. */
-function loadLook() {
-  const look = { ...DEFAULT_LOOK };
-  try {
-    const saved = JSON.parse(localStorage.getItem('skyArena.look')) || {};
+function cleanLook(saved) {
+    const look = { ...DEFAULT_LOOK };
     const max = { build: BUILDS.length, helmet: HELMETS.length, gear: 4, shoulders: 3 };
     for (const k in look) {
       const v = saved[k];
       if (k in max ? Number.isInteger(v) && v >= 0 && v < max[k] : /^#[0-9a-f]{6}$/i.test(v)) look[k] = v;
     }
-  } catch { /* storage blocked: use the default look */ }
-  return look;
+    return look;
+}
+function loadLook() {
+  try { return cleanLook(JSON.parse(localStorage.getItem('skyArena.look')) || {}); }
+  catch { return { ...DEFAULT_LOOK }; }    // storage blocked: use the default look
 }
 const look = loadLook();
 
@@ -940,6 +952,7 @@ function change(patch, bounce = true) {
   for (const [b, isOn] of pressables) b.setAttribute('aria-pressed', isOn());
   for (const [input, key] of pickers) input.value = look[key];
   thumbsDirty = true;
+  net.hello();
   try { localStorage.setItem('skyArena.look', JSON.stringify(look)); } catch { /* storage blocked */ }
 }
 function randomize() {
@@ -1455,6 +1468,7 @@ function frame(now) {
   if (slow > 90 && renderer.getPixelRatio() > .8) { renderer.setPixelRatio(Math.max(.75, renderer.getPixelRatio() * .75)); resize(); slow = 0; }
 
   drawThumbs(dt);
+  net.update(dt);
   if (state !== 'paused') {
     time += dt;
     if (trans) stepTransition(dt);
@@ -1488,10 +1502,99 @@ function frame(now) {
   renderer.render(scene, camera);
 }
 
+/* ---------- Multiplayer: the lobby and the other players ----------
+   Only when the page comes from the game server; opened as a file it plays solo. */
+const net = (() => {
+  const peers = new Map();              // id -> {name, look, state, body, tag}
+  const nameInput = $('pname'), list = $('who'), status = $('netstatus');
+  let ws = null, online = false, sendWait = 0, helloTimer = 0;
+  try { nameInput.value = localStorage.getItem('skyArena.name') || ''; } catch { /* storage blocked */ }
+  if (!nameInput.value) nameInput.value = 'Player' + Math.floor(rand(10, 99));
+  const myName = () => nameInput.value.trim() || 'Player';
+  const post = (msg) => { if (ws?.readyState === 1) ws.send(JSON.stringify(msg)); };
+  // Held back briefly so dragging a color picker doesn't flood the server
+  const hello = () => { clearTimeout(helloTimer); helloTimer = setTimeout(() => post({ type: 'hello', name: myName(), look }), 150); };
+  nameInput.addEventListener('input', () => { try { localStorage.setItem('skyArena.name', nameInput.value); } catch { /* storage blocked */ } hello(); refresh(); });
+
+  function refresh() {
+    status.textContent = !online ? 'Offline: playing solo' : peers.size ? 'In the lobby' : 'Waiting for friends to join';
+    list.replaceChildren(...(online ? [el('li', { textContent: `${myName()} (you)` })] : []),
+      ...[...peers.values()].map(p => el('li', { textContent: `${p.name}${p.state?.in ? ' · in the arena' : ' · in the locker'}` })));
+  }
+  function nameTag(text) {
+    const c = el('canvas', { width: 256, height: 64 }), g = c.getContext('2d');
+    g.font = '700 34px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.lineWidth = 8; g.strokeStyle = '#2b1f5e'; g.strokeText(text, 128, 32); g.fillStyle = '#fff'; g.fillText(text, 128, 32);
+    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthWrite: false, fog: false })); s.scale.set(1.6, .4, 1); s.position.y = 2.2;
+    return s;
+  }
+  const num = (v, lo, hi) => Number.isFinite(v) ? clamp(v, lo, hi) : 0;
+  function setPeerState(peer, s) {
+    if (!s) return;
+    const was = peer.state?.in;
+    peer.state = {
+      in: !!s.in, x: num(s.x, -100, 100), y: num(s.y, -20, 100), z: num(s.z, -100, 100), yaw: num(s.yaw, -10, 10), pitch: num(s.pitch, -1.6, 1.6),
+      speed: num(s.speed, 0, 20), vy: num(s.vy, -60, 60), twist: num(s.twist, -4, 4), stride: s.stride === -1 ? -1 : 1, grounded: !!s.grounded, ready: !!s.ready
+    };
+    if (peer.state.in && !was) { peer.body.root.position.set(peer.state.x, peer.state.y, peer.state.z); peer.body.root.rotation.y = peer.state.yaw; }
+    peer.body.root.visible = peer.state.in;
+    if (was !== peer.state.in) refresh();
+  }
+  function remove(id) {
+    const p = peers.get(id); if (!p) return;
+    scene.remove(p.body.root); p.tag.material.map.dispose(); p.tag.material.dispose(); Object.values(p.body.mat).forEach(m => m.dispose());
+    peers.delete(id);
+  }
+  function upsert({ id, name, look: theirs, state: s }) {
+    let p = peers.get(id);
+    if (!p) { p = { body: new Character(), name: null, tag: null, state: null }; p.body.root.visible = false; scene.add(p.body.root); peers.set(id, p); }
+    name = String(name).slice(0, 16);
+    if (p.name !== name) {
+      if (p.tag) { p.body.root.remove(p.tag); p.tag.material.map.dispose(); p.tag.material.dispose(); }
+      p.name = name; p.tag = nameTag(name); p.body.root.add(p.tag);
+    }
+    p.body.setLook(cleanLook(theirs || {}));
+    setPeerState(p, s); refresh();
+  }
+  function connect() {
+    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+    ws.onopen = () => { online = true; post({ type: 'hello', name: myName(), look }); refresh(); };
+    ws.onmessage = (e) => {
+      let m; try { m = JSON.parse(e.data); } catch { return; }
+      if (m.type === 'welcome') m.players.forEach(upsert);
+      else if (m.type === 'player') upsert(m);
+      else if (m.type === 'state') { const p = peers.get(m.id); if (p) setPeerState(p, m.state); }
+      else if (m.type === 'left') { remove(m.id); refresh(); }
+    };
+    ws.onclose = () => { online = false; [...peers.keys()].forEach(remove); refresh(); setTimeout(connect, 3000); };
+  }
+  function update(dt) {
+    sendWait -= dt;
+    if (sendWait <= 0) {
+      sendWait = .05;
+      post({ type: 'state', state: {
+        in: state !== 'locker' && !trans, x: player.pos.x, y: player.pos.y, z: player.pos.z, yaw: player.yaw, pitch: aim.pitch,
+        speed: state === 'play' ? player.speed : 0, vy: player.vel.y, twist: player.twist, stride: player.stride, grounded: player.grounded, ready: player.ready
+      } });
+    }
+    for (const { body, state: s } of peers.values()) {
+      if (!s?.in) continue;
+      const q = body.root.position;
+      q.set(damp(q.x, s.x, 16, dt), damp(q.y, s.y, 16, dt), damp(q.z, s.z, 16, dt));
+      body.root.rotation.y = dampAngle(body.root.rotation.y, s.yaw, 16, dt);
+      body.animate(dt, { speed: s.speed, grounded: s.grounded, vy: s.vy, ready: s.ready, stride: s.stride, twist: s.twist, pitch: s.pitch, fold: 0, look: 0, time });
+    }
+  }
+  refresh();
+  if (location.protocol.startsWith('http')) connect(); else $('lobby').hidden = true;
+  return { hello, update, peers };
+})();
+
 openTab('body', false);
 change({}, false);                      // push the starting look everywhere
 resize(); setState('locker'); updateHud();
-if (location.hash === '#debug') window.game = { THREE, player, aim, look, drones, solids, stats, keys, mouse, target, bolts, hero, camera, orbit, renderer, rayConvex, rayWorld, get state() { return state; } };
+if (location.hash === '#debug') window.game = { THREE, player, aim, look, drones, solids, stats, keys, mouse, target, bolts, hero, camera, orbit, renderer, net, rayConvex, rayWorld, get state() { return state; } };
 requestAnimationFrame(frame);
 </script>
 </body>
