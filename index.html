@@ -87,6 +87,18 @@ body[data-state=play] #hud,body[data-state=paused] #hud{opacity:1}
 kbd{font:700 13px/1 Rubik,sans-serif;background:var(--tile);border-radius:6px;padding:4px 7px;display:inline-block}
 .legend{position:absolute;left:20px;bottom:18px;margin:0;padding:12px 16px;background:#fbf9ffe0;border-radius:16px;display:grid;grid-template-columns:auto auto;gap:5px 12px;font-size:14px;align-items:center}
 .legend dt{justify-self:end}.legend dd{margin:0}
+#match{position:absolute;top:96px;left:20px;background:var(--panel);border-radius:14px;padding:8px 14px;min-width:150px}
+#match small{font-weight:700}
+#board{list-style:none;margin:4px 0 0;padding:0}
+#board li{display:flex;justify-content:space-between;gap:18px}
+#banner{position:absolute;top:22%;left:0;right:0;text-align:center;font:400 40px/1.2 var(--display);color:#fff;-webkit-text-stroke:7px var(--ink);paint-order:stroke fill}
+#health{position:absolute;bottom:22px;left:50%;transform:translateX(-50%);width:min(260px,40vw);height:24px;background:var(--ink);border-radius:12px;overflow:hidden;border:3px solid var(--panel)}
+#health[hidden],#match[hidden]{display:none}
+#health i{display:block;height:100%;background:#3ddc84;transition:width .15s}
+#health b{position:absolute;inset:0;text-align:center;font-size:13px;line-height:18px;color:#fff}
+#hurt{position:absolute;inset:0;pointer-events:none;opacity:0;box-shadow:inset 0 0 120px 30px #ff3b2f}
+#hurt.on{animation:hurt .35s}
+@keyframes hurt{0%{opacity:.75}100%{opacity:0}}
 #cross{position:absolute;left:50%;top:50%;--gap:7px;--cc:#fff}
 #cross i{position:absolute;background:var(--cc);box-shadow:0 0 0 1.5px #2b1f5ecc;border-radius:1px}
 #cross i:nth-child(1),#cross i:nth-child(2){width:3px;height:10px;left:-1.5px}
@@ -155,6 +167,10 @@ input[type=range]{accent-color:var(--coral);width:100%;height:28px}
     <div><b id="sAcc">0%</b><small>Accuracy</small></div>
   </div>
   <button id="toLocker">Locker <kbd>C</kbd></button>
+  <div id="match" hidden><small>First to 5</small><ol id="board"></ol></div>
+  <div id="banner" role="status"></div>
+  <div id="health" hidden><i id="hpfill"></i><b id="hpnum">100</b></div>
+  <div id="hurt"></div>
   <div id="cross"><i></i><i></i><i></i><i></i><i></i>
     <svg id="hitmark" viewBox="0 0 32 32"><path d="M4 4l7 7M28 4l-7 7M4 28l7-7M28 28l-7-7" fill="none"/></svg>
   </div>
@@ -1143,7 +1159,7 @@ function pushOut(p) {
 function stepPlayer(dt) {
   const p = player, v = p.vel;
   const down = (...codes) => codes.some(c => keys.has(c)) ? 1 : 0;
-  const fwd = down('KeyW', 'ArrowUp') - down('KeyS', 'ArrowDown'), side = down('KeyD', 'ArrowRight') - down('KeyA', 'ArrowLeft');
+  const fwd = net.dead ? 0 : down('KeyW', 'ArrowUp') - down('KeyS', 'ArrowDown'), side = net.dead ? 0 : down('KeyD', 'ArrowRight') - down('KeyA', 'ArrowLeft');
   // Camera-relative direction on the ground plane
   let mx = -Math.sin(aim.yaw) * fwd + Math.cos(aim.yaw) * side, mz = -Math.cos(aim.yaw) * fwd - Math.sin(aim.yaw) * side;
   const len = Math.hypot(mx, mz); if (len) { mx /= len; mz /= len; }
@@ -1266,7 +1282,7 @@ function updateCamera(dt) {
   camera.position.copy(_a).addScaledVector(camDir, -dist);
   camera.rotation.set(pitch, yaw, 0, 'YXZ');
   shake = damp(shake, 0, 12, dt);
-  hero.root.visible = !(k === 1 && dist < 1);          // hide the hero if the camera is squeezed right up close
+  hero.root.visible = !(k === 1 && (dist < 1 || net.dead));          // hide the hero if the camera is squeezed right up close
 
   // Slide the picture sideways so the hero is centered beside the panel, not under it
   camera.fov = lerp(42, zoomFov + shake, k);
@@ -1386,16 +1402,25 @@ function updateHud() {
   $('sAcc').textContent = (stats.shots ? Math.min(100, Math.round(stats.hits / stats.shots * 100)) : 0) + '%';
 }
 
+/** A player is hit-tested as three stacked spheres: legs, body, head. */
+const _h = V();
+function rayPlayer(o, d, peer) {
+  let best = Infinity;
+  for (const [y, r] of [[.4, .38], [.95, .45], [1.55, .36]]) best = Math.min(best, raySphere(o, d, _h.copy(peer.body.root.position).setY(peer.body.root.position.y + y), r));
+  return best;
+}
+
 /** Ray from the exact screen center to the first thing it touches. */
-const target = { point: V(), drone: null, blocked: false };
+const target = { point: V(), drone: null, peer: null, blocked: false };
 function findTarget() {
   // Start level with the hero, so cover behind their back is never picked
   _a.copy(player.pos).setY(player.pos.y + 1.4).sub(camera.position);
   _c.copy(camera.position).addScaledVector(camDir, Math.max(0, _a.dot(camDir)));
-  let best = rayWorld(_c, camDir, 220); target.drone = null;
+  let best = rayWorld(_c, camDir, 220); target.drone = target.peer = null;
   for (const d of drones) if (d.alive && d.grow > .4) {
     const t = raySphere(_c, camDir, d.g.position, d.radius); if (t < best) { best = t; target.drone = d; }
   }
+  for (const p of net.targets()) { const t = rayPlayer(_c, camDir, p); if (t < best) { best = t; target.peer = p; target.drone = null; } }
   target.point.copy(_c).addScaledVector(camDir, best);
   // Could the muzzle actually reach that point?
   hero.muzzle.getWorldPosition(_b); _d.copy(target.point).sub(_b); const len = _d.length(); _d.divideScalar(len);
@@ -1404,18 +1429,20 @@ function findTarget() {
 function fire() {
   const b = bolts.find(x => !x.live) || bolts[0];
   hero.muzzle.getWorldPosition(b.from);
-  b.end.copy(target.point); b.drone = target.drone;
+  b.end.copy(target.point); b.drone = target.drone; b.peer = target.peer; b.ghost = false; b.g.children[1].material = boltGlow;
   // If the barrel is poking into a wall, start from the chest side of it
   _a.copy(player.pos).setY(player.pos.y + 1.35); _d.copy(b.from).sub(_a); const reach = _d.length(); _d.divideScalar(reach);
   const wall = rayWorld(_a, _d, reach);
-  if (wall < reach) { b.from.copy(_a).addScaledVector(_d, Math.max(0, wall - .05)); b.end.copy(b.from); b.drone = null; }
+  if (wall < reach) { b.from.copy(_a).addScaledVector(_d, Math.max(0, wall - .05)); b.end.copy(b.from); b.drone = b.peer = null; }
   else {                                              // cover between muzzle and target stops the bolt
     _d.copy(b.end).sub(b.from); const len = _d.length(); _d.divideScalar(len || 1);
     const t = rayWorld(b.from, _d, len);
-    if (t < len - .05) { b.end.copy(b.from).addScaledVector(_d, t); b.drone = null; }
+    if (t < len - .05) { b.end.copy(b.from).addScaledVector(_d, t); b.drone = b.peer = null; }
   }
   // Bolts aimed at a drone track the spot you clicked, so moving drones don't dodge a good shot
   if (b.drone) b.offset.copy(b.end).sub(b.drone.g.position);
+  if (b.peer) b.offset.copy(b.end).sub(b.peer.body.root.position);
+  net.shot(b.from, b.end);
   b.pos.copy(b.from); b.live = true; b.g.visible = false;
   stats.shots++; hero.recoil = 1; hero.flash.visible = true; hero.flash.material.rotation = rand(0, 6); hero.flash.scale.setScalar(rand(.6, 1));
   muzzleLight.position.copy(b.from); muzzleLight.intensity = 4; shot.spread = Math.min(1, shot.spread + .28); sfx('shoot'); updateHud();
@@ -1428,21 +1455,25 @@ function updateShooting(dt) {
     findTarget();
     if (mouse.fire) shot.hold = .5;
     // Wait a blink for the hero to turn if they were running another way
-    if (mouse.fire && shot.cool <= 0 && Math.abs(wrap(player.yaw - aim.yaw - PI)) < .45) { shot.cool = .115; fire(); }
+    if (mouse.fire && !net.dead && shot.cool <= 0 && Math.abs(wrap(player.yaw - aim.yaw - PI)) < .45) { shot.cool = .115; fire(); }
     const x = $('cross');
     x.style.setProperty('--gap', (6 + clamp(player.speed, 0, 11) * .9 + (player.grounded ? 0 : 6) + shot.spread * 9 - (mouse.zoom ? 2 : 0)).toFixed(1) + 'px');
-    x.classList.toggle('target', !!target.drone && !target.blocked); x.classList.toggle('blocked', target.blocked);
+    x.classList.toggle('target', !!(target.drone || target.peer) && !target.blocked); x.classList.toggle('blocked', target.blocked);
   }
   for (const b of bolts) if (b.live) {
     if (b.drone) { if (b.drone.alive) b.end.copy(b.drone.g.position).add(b.offset); else b.drone = null; }
+    if (b.peer) { if (net.hittable(b.peer)) b.end.copy(b.peer.body.root.position).add(b.offset); else b.peer = null; }
     _d.copy(b.end).sub(b.pos); const left = _d.length(), step = 95 * dt; _d.divideScalar(left || 1);
     // A drone may also fly into the bolt's path
     let struck = null, at = Math.min(step, left);
-    for (const d of drones) if (d.alive && d !== b.drone) { const t = raySphere(b.pos, _d, d.g.position, d.radius * .9); if (t < at) { at = t; struck = d; } }
+    let victim = null;
+    if (!b.ghost) for (const p of net.targets()) if (p !== b.peer) { const t = rayPlayer(b.pos, _d, p); if (t < at) { at = t; victim = p; } }
+    if (!b.ghost) for (const d of drones) if (d.alive && d !== b.drone) { const t = raySphere(b.pos, _d, d.g.position, d.radius * .9); if (t < at) { at = t; struck = d; } }
     b.pos.addScaledVector(_d, at);
-    if (struck || left <= step) {
-      b.live = b.g.visible = false; const d = struck || b.drone;
-      if (d) d.hit(b.pos); else if (left < 200) burst(b.pos, look.gunGlow, 5, 3.5);
+    if (struck || victim || left <= step) {
+      b.live = b.g.visible = false; const d = struck || (victim ? null : b.drone), p = d ? null : victim || b.peer;
+      if (p) { net.hit(p); burst(b.pos, '#ff4438', 8, 4); }
+      else if (d) d.hit(b.pos); else if (left < 200) burst(b.pos, b.g.children[1].material.color.getStyle(), 5, 3.5);
       continue;
     }
     const tail = Math.min(2.8, b.pos.distanceTo(b.from));   // never trails back past the muzzle
@@ -1505,7 +1536,12 @@ function frame(now) {
 /* ---------- Multiplayer: the lobby and the other players ----------
    Only when the page comes from the game server; opened as a file it plays solo. */
 const net = (() => {
-  const peers = new Map();              // id -> {name, look, state, body, tag}
+  const peers = new Map();              // id -> {id, name, state, body, tag, hp, kills, dead}
+  const me = { id: 0, hp: 100, kills: 0, dead: false, shield: 0 };
+  const ghosts = new Map();             // bolt materials for other players' blaster colors
+  // Start points around the arena; you reappear at the one farthest from everyone else
+  const SPAWNS = [[0, 0, 24], [-20, 0, 10], [20, 0, 10], [0, 0, -14], [-17, 0, -14], [17, 0, -6], [-8, 0, 24]];
+  let banner = 0;
   const nameInput = $('pname'), list = $('who'), status = $('netstatus');
   let ws = null, online = false, sendWait = 0, helloTimer = 0;
   try { nameInput.value = localStorage.getItem('skyArena.name') || ''; } catch { /* storage blocked */ }
@@ -1521,12 +1557,25 @@ const net = (() => {
     list.replaceChildren(...(online ? [el('li', { textContent: `${myName()} (you)` })] : []),
       ...[...peers.values()].map(p => el('li', { textContent: `${p.name}${p.state?.in ? ' · in the arena' : ' · in the locker'}` })));
   }
-  function nameTag(text) {
-    const c = el('canvas', { width: 256, height: 64 }), g = c.getContext('2d');
+  function say(text, seconds = 2.5) { $('banner').textContent = text; banner = seconds; }
+  const nameOf = (id) => id === me.id ? 'You' : peers.get(id)?.name ?? 'Someone';
+  function scoreboard() {
+    const rows = [{ name: 'You', kills: me.kills }, ...peers.values()].sort((a, b) => b.kills - a.kills);
+    $('match').hidden = !online || !peers.size;
+    $('board').replaceChildren(...rows.map(r => el('li', {}, el('span', { textContent: r.name }), el('b', { textContent: r.kills }))));
+    $('health').hidden = $('match').hidden;
+    $('hpfill').style.width = me.hp + '%'; $('hpnum').textContent = me.hp;
+  }
+  function drawTag(c, text, hp) {
+    const g = c.getContext('2d'); g.clearRect(0, 0, 256, 80);
+    g.fillStyle = '#2b1f5e'; g.fillRect(58, 58, 140, 16); g.fillStyle = hp > 30 ? '#3ddc84' : '#ff4438'; g.fillRect(61, 61, 134 * hp / 100, 10);
     g.font = '700 34px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.lineWidth = 8; g.strokeStyle = '#2b1f5e'; g.strokeText(text, 128, 32); g.fillStyle = '#fff'; g.fillText(text, 128, 32);
+  }
+  function nameTag(text, hp) {
+    const c = el('canvas', { width: 256, height: 80 }); drawTag(c, text, hp);
     const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
-    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthWrite: false, fog: false })); s.scale.set(1.6, .4, 1); s.position.y = 2.2;
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthWrite: false, fog: false })); s.scale.set(1.6, .5, 1); s.position.y = 2.2;
     return s;
   }
   const num = (v, lo, hi) => Number.isFinite(v) ? clamp(v, lo, hi) : 0;
@@ -1538,36 +1587,68 @@ const net = (() => {
       speed: num(s.speed, 0, 20), vy: num(s.vy, -60, 60), twist: num(s.twist, -4, 4), stride: s.stride === -1 ? -1 : 1, grounded: !!s.grounded, ready: !!s.ready
     };
     if (peer.state.in && !was) { peer.body.root.position.set(peer.state.x, peer.state.y, peer.state.z); peer.body.root.rotation.y = peer.state.yaw; }
-    peer.body.root.visible = peer.state.in;
-    if (was !== peer.state.in) refresh();
+        if (was !== peer.state.in) refresh();
   }
   function remove(id) {
     const p = peers.get(id); if (!p) return;
     scene.remove(p.body.root); p.tag.material.map.dispose(); p.tag.material.dispose(); Object.values(p.body.mat).forEach(m => m.dispose());
     peers.delete(id);
   }
-  function upsert({ id, name, look: theirs, state: s }) {
+  function setStats({ id, hp, kills, dead }) {
+    const p = id === me.id ? me : peers.get(id); if (!p) return;
+    if (p === me && hp < me.hp) { shake = 1.2; sfx('hit'); $('hurt').classList.remove('on'); void $('hurt').offsetWidth; $('hurt').classList.add('on'); }
+    p.hp = num(hp, 0, 100); p.kills = num(kills, 0, 99); p.dead = !!dead;
+    if (p !== me && p.tag) { drawTag(p.tag.material.map.image, p.name, p.hp); p.tag.material.map.needsUpdate = true; }
+    scoreboard();
+  }
+  function respawn() {
+    const gap = ([x, , z]) => Math.min(999, ...[...peers.values()].filter(p => p.state?.in).map(p => Math.hypot(p.state.x - x, p.state.z - z)));
+    const best = [...SPAWNS].sort((a, b) => gap(b) - gap(a) || Math.random() - .5)[0];
+    returnTo.set(...best); me.shield = 2;
+    if (state === 'play' || state === 'paused') { player.pos.set(...best); player.vel.set(0, 0, 0); camDist = 3.9; burst(player.pos, look.accent, 18, 5); }
+  }
+  function ghostShot({ id, from, to }) {
+    const p = peers.get(id); if (!p?.state?.in) return;
+    const color = p.look.gunGlow;
+    if (!ghosts.has(color)) { const m = boltGlow.clone(); m.color.set(color); ghosts.set(color, m); }
+    const b = bolts.find(x => !x.live); if (!b) return;
+    b.from.set(...from.map(v => num(v, -200, 200))); b.pos.copy(b.from); b.end.set(...to.map(v => num(v, -250, 250)));
+    b.drone = b.peer = null; b.ghost = true; b.live = true; b.g.visible = false; b.g.children[1].material = ghosts.get(color);
+    p.body.recoil = 1;
+  }
+  function upsert({ id, name, look: theirs, state: s, hp, kills, dead }) {
     let p = peers.get(id);
-    if (!p) { p = { body: new Character(), name: null, tag: null, state: null }; p.body.root.visible = false; scene.add(p.body.root); peers.set(id, p); }
+    if (!p) { p = { id, hp: 100, kills: 0, dead: false, body: new Character(), name: null, tag: null, state: null }; p.body.root.visible = false; scene.add(p.body.root); peers.set(id, p); }
     name = String(name).slice(0, 16);
     if (p.name !== name) {
       if (p.tag) { p.body.root.remove(p.tag); p.tag.material.map.dispose(); p.tag.material.dispose(); }
-      p.name = name; p.tag = nameTag(name); p.body.root.add(p.tag);
+      p.name = name; p.tag = nameTag(name, p.hp); p.body.root.add(p.tag);
     }
-    p.body.setLook(cleanLook(theirs || {}));
-    setPeerState(p, s); refresh();
+    p.look = cleanLook(theirs || {}); p.body.setLook(p.look);
+    setPeerState(p, s); setStats({ id, hp: hp ?? p.hp, kills: kills ?? p.kills, dead: dead ?? p.dead }); refresh();
   }
   function connect() {
     ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
     ws.onopen = () => { online = true; post({ type: 'hello', name: myName(), look }); refresh(); };
     ws.onmessage = (e) => {
       let m; try { m = JSON.parse(e.data); } catch { return; }
-      if (m.type === 'welcome') m.players.forEach(upsert);
+      if (m.type === 'welcome') { me.id = m.id; Object.assign(me, { hp: 100, kills: 0, dead: false }); m.players.forEach(upsert); scoreboard(); }
       else if (m.type === 'player') upsert(m);
       else if (m.type === 'state') { const p = peers.get(m.id); if (p) setPeerState(p, m.state); }
-      else if (m.type === 'left') { remove(m.id); refresh(); }
+      else if (m.type === 'left') { remove(m.id); refresh(); scoreboard(); }
+      else if (m.type === 'stats') setStats(m);
+      else if (m.type === 'shot') ghostShot(m);
+      else if (m.type === 'spawn') { if (m.id === me.id) respawn(); }
+      else if (m.type === 'down') {
+        const p = m.id === me.id ? null : peers.get(m.id);
+        if (p) burst(_h.copy(p.body.root.position).setY(p.body.root.position.y + 1), p.look.primary, 40, 9);
+        else burst(_h.copy(player.pos).setY(player.pos.y + 1), look.primary, 40, 9);
+        sfx('boom');
+        if (m.id === me.id) say(`${nameOf(m.by)} got you!`); else if (m.by === me.id) say(`You got ${nameOf(m.id)}!`); else say(`${nameOf(m.by)} got ${nameOf(m.id)}`);
+      } else if (m.type === 'win') say(m.id === me.id ? 'You win!' : `${nameOf(m.id)} wins!`, 6);
+      else if (m.type === 'reset') say('New match: first to 5');
     };
-    ws.onclose = () => { online = false; [...peers.keys()].forEach(remove); refresh(); setTimeout(connect, 3000); };
+    ws.onclose = () => { online = false; [...peers.keys()].forEach(remove); Object.assign(me, { hp: 100, kills: 0, dead: false }); refresh(); scoreboard(); setTimeout(connect, 3000); };
   }
   function update(dt) {
     sendWait -= dt;
@@ -1578,7 +1659,10 @@ const net = (() => {
         speed: state === 'play' ? player.speed : 0, vy: player.vel.y, twist: player.twist, stride: player.stride, grounded: player.grounded, ready: player.ready
       } });
     }
-    for (const { body, state: s } of peers.values()) {
+    me.shield = Math.max(0, me.shield - dt);
+    if (banner > 0 && (banner -= dt) <= 0) $('banner').textContent = '';
+    for (const { body, state: s, dead } of peers.values()) {
+      body.root.visible = !!s?.in && !dead;
       if (!s?.in) continue;
       const q = body.root.position;
       q.set(damp(q.x, s.x, 16, dt), damp(q.y, s.y, 16, dt), damp(q.z, s.z, 16, dt));
@@ -1588,7 +1672,14 @@ const net = (() => {
   }
   refresh();
   if (location.protocol.startsWith('http')) connect(); else $('lobby').hidden = true;
-  return { hello, update, peers };
+  const hittable = (p) => !!p.state?.in && !p.dead && peers.get(p.id) === p;
+  return {
+    hello, update, peers, me, hittable,
+    get dead() { return me.dead; },
+    targets: () => [...peers.values()].filter(hittable),
+    shot: (from, to) => post({ type: 'shot', from: from.toArray(), to: to.toArray() }),
+    hit: (p) => post({ type: 'hit', id: p.id })
+  };
 })();
 
 openTab('body', false);
