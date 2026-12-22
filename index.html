@@ -34,12 +34,13 @@ body:not([data-state=locker]) #locker{transform:translateX(calc(100% + 32px));op
 #locker header{padding:20px 22px 12px}
 #locker h1{font-size:36px}
 #locker header p{margin:4px 0 0;color:var(--soft)}
-.tabs{display:grid;grid-template-columns:repeat(5,auto);gap:4px;padding:0 14px;border-bottom:2px solid var(--line)}
-.tabs button{padding:10px 4px 12px;min-height:44px;font-weight:500;font-size:14px;color:var(--soft);border-bottom:4px solid transparent;margin-bottom:-2px}
+.tabs{display:grid;grid-template-columns:repeat(6,auto);gap:2px;padding:0 10px;border-bottom:2px solid var(--line)}
+.tabs button{padding:10px 2px 12px;min-height:44px;font-weight:500;font-size:14px;color:var(--soft);border-bottom:4px solid transparent;margin-bottom:-2px}
 .tabs button:hover{color:var(--ink)}
 .tabs button[aria-selected=true]{color:var(--ink);font-weight:700;border-color:var(--coral)}
 .panes{flex:1;overflow-y:auto;padding:18px 20px;min-height:0}
 .cards{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.cards+.slot{margin-top:20px}
 .card{padding:0;border-radius:16px;background:var(--tile);overflow:hidden;text-align:center;box-shadow:inset 0 0 0 2px transparent;transition:transform .15s}
 .card:hover{transform:translateY(-2px)}
 .card canvas{display:block;width:100%;aspect-ratio:1.25;pointer-events:none}
@@ -270,6 +271,12 @@ const chamferBox = (w, h, d, c = Math.min(w, h, d) * .2) => cached(`c${w},${h},$
 const taper = (w, h, d, tx = 1, tz = 1, sz = 0, sx = 0) => cached(`t${w},${h},${d},${tx},${tz},${sz},${sx}`, () => {
   const g = new THREE.BoxGeometry(w, h, d).toNonIndexed(), p = g.attributes.position;
   for (let i = 0; i < p.count; i++) if (p.getY(i) > 0) { p.setX(i, p.getX(i) * tx + sx); p.setZ(i, p.getZ(i) * tz + sz); }
+  g.computeVertexNormals(); return g;
+});
+/** Chunky character brick: a box with small bevels whose top can be wider or narrower (tx,tz) than its base. */
+const brick = (w, h, d, tx = 1, tz = 1, c = .028) => cached(`b${w},${h},${d},${tx},${tz},${c}`, () => {
+  const g = chamferBox(w, h, d, c).clone(), p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) { const t = p.getY(i) / h + .5; p.setX(i, p.getX(i) * lerp(1, tx, t)); p.setZ(i, p.getZ(i) * lerp(1, tz, t)); }
   g.computeVertexNormals(); return g;
 });
 const cyl = (r1, r2, h, n = 8) => cached(`y${r1},${r2},${h},${n}`, () => new THREE.CylinderGeometry(r1, r2, h, n));
@@ -523,202 +530,178 @@ scene.add(rimA, rimB);
 
 /* ---------- 5. Character rig ----------
    root -> hips -> torso -> head / arms (-> elbow -> blaster), hips -> legs (-> knee) */
+// Body shapes, in meters. To add a new one, add a line here: the locker card appears by itself.
+const BUILDS = [
+  { name: 'Classic', chest: .52, waist: .5, depth: .3, arm: .21, leg: .235, head: [1, 1, 1] },
+  { name: 'Chunky', chest: .62, waist: .7, depth: .44, arm: .25, leg: .31, head: [1.12, .96, 1.12] },
+  { name: 'Slim', chest: .42, waist: .34, depth: .24, arm: .155, leg: .16, head: [.92, 1.06, .92] },
+  { name: 'Hero', chest: .7, waist: .42, depth: .34, arm: .24, leg: .2, head: [.94, .94, .94] }
+];
 class Character {
   constructor() {
     const m = this.mat = {
       primary: flat('#fff'), trim: flat('#fff'), accent: glow('#fff', 1.15),
       suit: flat('#332c52', { roughness: .85 }), metal: flat('#8c88a8', { metalness: .35, roughness: .4 }),
       gunBody: flat('#fff', { metalness: .2, roughness: .45 }), gunGlow: glow('#fff', 1.3),
+      pants: flat('#fff'), skin: flat('#fff'), hair: flat('#fff'), eyeWhite: flat('#fff'),
       cape: flat('#fff', { side: THREE.DoubleSide }),
       accentHalo: haloMaterial('#fff', .3), flame: haloMaterial('#fff', .9)
     };
     this.root = new THREE.Group();
     this.phase = 0; this.support = 1; this.stance = 1; this.reach = 0; this.flameSize = 0; this.recoil = 0; this.pop = 0;
 
-    // Hips
+    // Hips: a plain block that hides the leg joints
     const hips = this.hips = pivot(this.root, 0, .95, 0);
-    add(hips, chamferBox(.36, .2, .27), m.suit);
-    add(hips, chamferBox(.41, .08, .31, .02), m.trim, 0, .08);
-    add(hips, cyl(.055, .055, .04, 6), m.accent, 0, .08, .16, PI / 2);
-    for (const s of [-1, 1]) add(hips, taper(.07, .22, .22, 1, .8), m.primary, s * .21, -.03, 0, PI, 0, 0);
-
-    // Torso
     const torso = this.torso = pivot(hips, 0, .12, 0);
-    add(torso, chamferBox(.33, .24, .24), m.suit, 0, .08);
-    add(torso, taper(.4, .4, .3, 1.42, 1.12), m.primary, 0, .38);
-    add(torso, taper(.27, .24, .08, 1.35, .7, -.01), m.trim, 0, .4, .17);
-    add(torso, cyl(.062, .062, .05, 6), m.accent, 0, .42, .215, PI / 2);
-    halo(torso, m.accentHalo, .34, 0, .42, .26);
-    add(torso, chamferBox(.3, .1, .26, .03), m.trim, 0, .6);
-
-    // Head and helmets
     const head = this.head = pivot(torso, 0, .64, 0);
-    add(head, cyl(.08, .1, .12, 6), m.suit, 0, .03);
-    this.helmets = [this.recon(), this.trooper(), this.hood(), this.mecha()];
-
-    // Arms (index 0 = left at +X, 1 = right at -X), legs, shoulder armor
+    this.gearRoot = pivot(torso);
+    this.shapes = BUILDS.map(() => []);       // meshes that belong to one body shape only
     this.arms = []; this.elbows = []; this.legs = []; this.knees = []; this.pads = [];
-    for (const s of [1, -1]) {
-      const arm = pivot(torso, s * .37, .5, 0);
-      add(arm, chamferBox(.17, .17, .18), m.suit);
-      add(arm, chamferBox(.14, .28, .15), m.suit, 0, -.16);
-      const elbow = pivot(arm, 0, -.3, 0);
-      add(elbow, taper(.15, .26, .16, 1.25, 1.2), m.primary, 0, -.15);
-      add(elbow, chamferBox(.2, .05, .2, .015), m.trim, 0, -.06);
-      add(elbow, chamferBox(.13, .13, .14), m.suit, 0, -.33);
-      this.arms.push(arm); this.elbows.push(elbow);
-
-      const sp = pivot(torso, s * .37, .5, 0);
+    for (const s of [1, -1]) {                // index 0 = left at +X, 1 = right at -X
+      const arm = pivot(torso, 0, .5, 0), leg = pivot(hips, 0, -.08, 0);
+      this.arms.push(arm); this.elbows.push(pivot(arm, 0, -.3, 0));
+      this.legs.push(leg); this.knees.push(pivot(leg, 0, -.41, 0));
+      const sp = pivot(torso, 0, .5, 0);
       this.pads.push({ group: sp, light: this.lightPad(sp, s), heavy: this.heavyPad(sp, s) });
-
-      const leg = pivot(hips, s * .125, -.08, 0);
-      add(leg, chamferBox(.18, .42, .21), m.suit, 0, -.19);
-      add(leg, taper(.17, .28, .1, 1.12, 1), m.primary, s * .02, -.18, .09);
-      const knee = pivot(leg, 0, -.41, 0);
-      add(knee, taper(.17, .34, .2, 1.18, 1.15), m.primary, 0, -.2);
-      add(knee, chamferBox(.15, .13, .09), m.trim, 0, -.01, .11);
-      add(knee, taper(.21, .13, .36, .9, .75, -.05), m.suit, 0, -.385, .05);
-      add(knee, chamferBox(.22, .05, .22, .015), m.trim, 0, -.31, 0);
-      this.legs.push(leg); this.knees.push(knee);
     }
+    BUILDS.forEach((b, i) => {
+      const part = (...args) => this.shapes[i].push(add(...args));
+      part(hips, brick(b.waist * .97, .2, b.depth * .95), m.pants, 0, -.01);
+      part(torso, brick(b.waist, .72, b.depth, b.chest / b.waist), m.primary, 0, .27);
+      part(torso, brick(b.waist * 1.05, .09, b.depth * 1.08, 1, 1, .015), m.trim, 0, -.05);
+      part(torso, brick(.15, .15, .05, 1, 1, .012), m.accent, 0, .5, b.depth / 2 + .01);
+      for (let k = 0; k < 2; k++) {
+        const a = b.arm, l = b.leg;
+        part(this.arms[k], brick(a, .42, a * 1.05), m.primary, 0, -.09);
+        part(this.elbows[k], brick(a * .97, .3, a), m.primary, 0, -.13);
+        part(this.elbows[k], brick(a * 1.1, .07, a * 1.13, 1, 1, .015), m.trim, 0, -.26);
+        part(this.elbows[k], brick(a * .92, .14, a * .95), m.skin, 0, -.35);
+        part(this.legs[k], brick(l, .5, l * 1.05), m.pants, 0, -.19);
+        part(this.knees[k], brick(l * .97, .36, l), m.pants, 0, -.14);
+        part(this.knees[k], brick(l * 1.08, .17, l * 1.35), m.trim, 0, -.365, l * .13);
+      }
+    });
+    this.helmets = [this.recon(), this.trooper(), this.hood(), this.mecha(), this.face()];
     this.gear = [null, this.jetpack(), this.cape(), this.radar()];
     this.buildGun();
   }
 
-  /* --- Helmets (all face +Z) --- */
+  /* --- Heads (all face +Z). Each one is a big cube plus a few bold shapes --- */
   recon() {
-    const m = this.mat, g = pivot(this.head, 0, .24, 0);
-    add(g, chamferBox(.42, .38, .46, .1), m.primary);
-    add(g, chamferBox(.44, .15, .16, .035), m.accent, 0, .02, .175);          // wide wrap visor
-    add(g, taper(.36, .1, .2, .8, .6), m.primary, 0, .14, .16);                // brow
-    add(g, taper(.26, .12, .14, 1.2, 1), m.trim, 0, -.15, .19);                // jaw
-    add(g, chamferBox(.09, .07, .42, .02), m.trim, 0, .2, -.02);               // center ridge
-    for (const s of [-1, 1]) add(g, cyl(.075, .075, .06, 8), m.trim, s * .225, -.02, -.05, 0, 0, PI / 2);
-    halo(g, m.accentHalo, .75, 0, .02, .3);
+    const m = this.mat, g = pivot(this.head, 0, .25, 0);
+    add(g, brick(.52, .5, .5), m.primary);
+    add(g, brick(.55, .17, .3, 1, 1, .02), m.accent, 0, .03, .13);            // wide wrap visor
+    add(g, brick(.12, .07, .52, 1, 1, .015), m.trim, 0, .26, 0);              // center ridge
+    halo(g, m.accentHalo, .75, 0, .03, .34);
     return g;
   }
   trooper() {
-    const m = this.mat, g = pivot(this.head, 0, .24, 0);
-    add(g, cached('dome', () => new THREE.SphereGeometry(.28, 8, 3, 0, PI * 2, 0, PI / 2)), m.primary, 0, .04, 0, 0, PI / 8);
-    add(g, cyl(.285, .25, .22, 8), m.primary, 0, -.07, 0, 0, PI / 8);
-    add(g, chamferBox(.42, .1, .12, .03), m.suit, 0, .015, .225);
-    add(g, chamferBox(.34, .035, .06, .01), m.accent, 0, .015, .27);           // narrow slit
-    add(g, taper(.3, .17, .13, .8, .7, -.02), m.trim, 0, -.13, .235);
-    for (let i = -1; i < 2; i++) add(g, chamferBox(.035, .09, .03, .008), m.suit, i * .065, -.14, .295);
-    add(g, taper(.46, .07, .1, .85, .5), m.trim, 0, .1, .2, -.25);
-    for (const s of [-1, 1]) add(g, chamferBox(.08, .22, .2, .03), m.trim, s * .27, -.04, 0);
-    halo(g, m.accentHalo, .5, 0, .015, .33);
+    const m = this.mat, g = pivot(this.head, 0, .25, 0);
+    add(g, brick(.58, .3, .56, .68, .72), m.primary, 0, .17);                 // angular dome
+    add(g, brick(.5, .3, .48), m.primary, 0, -.1);
+    add(g, brick(.44, .07, .06, 1, 1, .015), m.accent, 0, -.03, .24);         // narrow slit
+    add(g, brick(.34, .15, .12, 1.15), m.trim, 0, -.165, .23);                // chin block
+    halo(g, m.accentHalo, .5, 0, -.03, .33);
     return g;
   }
   hood() {
-    const m = this.mat, g = pivot(this.head, 0, .24, 0);
-    add(g, chamferBox(.32, .34, .32, .07), m.suit, 0, -.02, .02);              // face in shadow
-    add(g, taper(.5, .32, .46, .3, .62, .02), m.primary, 0, .16, -.03);        // peaked top
+    const m = this.mat, g = pivot(this.head, 0, .25, 0);
+    add(g, brick(.42, .42, .42), m.suit, 0, -.03, .03);                       // face in shadow
+    add(g, brick(.58, .26, .56, .5, .62), m.primary, 0, .21, -.01);           // peaked top
+    add(g, brick(.56, .42, .16), m.primary, 0, -.05, -.2);
     for (const s of [-1, 1]) {
-      add(g, taper(.1, .4, .42, .9, 1.05, .02), m.primary, s * .21, -.08, -.02);
-      add(g, chamferBox(.05, .4, .05, .014), m.trim, s * .205, -.07, .2, 0, 0, s * -.05);
-      add(g, taper(.03, .27, .05, 1, 1), m.trim, s * .125, .13, .215, .2, 0, s * .72);
-      add(g, chamferBox(.095, .045, .04, .01), m.accent, s * .075, 0, .19, 0, 0, s * .3);
-      halo(g, m.accentHalo, .34, s * .075, 0, .25);
+      add(g, brick(.09, .42, .5), m.primary, s * .235, -.05, 0);
+      add(g, brick(.1, .08, .04, 1, 1, .01), m.accent, s * .095, 0, .24);
+      halo(g, m.accentHalo, .34, s * .095, 0, .29);
     }
-    add(g, taper(.44, .44, .12, .8, 1), m.primary, 0, -.06, -.2);
-    add(g, taper(.22, .22, .2, .3, .3, -.08), m.primary, 0, .3, -.2, -1);      // trailing point
-    add(g, taper(.2, .12, .06, 1.2, 1), m.trim, 0, -.14, .18);
     return g;
   }
   mecha() {
-    const m = this.mat, g = pivot(this.head, 0, .24, 0);
-    add(g, chamferBox(.4, .4, .42, .08), m.primary);
-    add(g, taper(.2, .34, .1, 1.6, 1), m.trim, 0, -.04, .22);                  // full face plate
-    add(g, chamferBox(.05, .2, .04, .012), m.primary, 0, -.1, .275);
+    const m = this.mat, g = pivot(this.head, 0, .25, 0);
+    add(g, brick(.52, .5, .5), m.primary);
+    add(g, brick(.32, .42, .08, 1.2), m.trim, 0, -.04, .25);                  // full face plate
+    for (const s of [-1, 1]) add(g, brick(.11, .06, .04, 1, 1, .01), m.accent, s * .095, .05, .29);
+    add(g, brick(.1, .28, .46, 1, .5), m.trim, 0, .36, -.02);                 // commander fin
+    halo(g, m.accentHalo, .55, 0, .05, .34);
+    return g;
+  }
+  face() {                                                                    // no helmet
+    const m = this.mat, g = pivot(this.head, 0, .25, 0);
+    add(g, brick(.48, .48, .46), m.skin, 0, -.01);
+    add(g, brick(.53, .15, .51), m.hair, 0, .2);
+    add(g, brick(.53, .34, .16), m.hair, 0, .06, -.18);
+    add(g, brick(.2, .09, .06, 1.2, 1, .015), m.hair, -.13, .13, .235);       // chunky fringe
     for (const s of [-1, 1]) {
-      add(g, chamferBox(.115, .042, .04, .01), m.accent, s * .082, .045, .275, 0, 0, s * .28);
-      add(g, taper(.05, .34, .07, .3, .4, -.03, s * .1), m.trim, s * .14, .28, .16, 0, 0, s * -.5);  // V crest
-      add(g, chamferBox(.08, .24, .24, .03), m.trim, s * .215, -.04, -.02);
+      add(g, brick(.1, .1, .03, 1, 1, .006), m.eyeWhite, s * .11, .01, .225);
+      add(g, brick(.055, .1, .03, 1, 1, .006), m.suit, s * .09, .01, .233);
     }
-    add(g, taper(.06, .34, .42, .5, .4, -.14), m.trim, 0, .32, -.02);          // commander fin
-    add(g, taper(.025, .24, .3, 1, .4, -.1), m.accent, 0, .3, .1);
-    halo(g, m.accentHalo, .55, 0, .045, .33);
+    add(g, brick(.14, .035, .03, 1, 1, .006), m.suit, 0, -.13, .225);
     return g;
   }
   /* --- Shoulder armor --- */
   lightPad(p, s) {
-    const g = pivot(p, s * .03, .05, 0), m = this.mat;
-    add(g, taper(.23, .14, .25, .7, .75), m.primary, 0, .04);
-    add(g, chamferBox(.24, .04, .26, .012), m.trim, 0, -.03);
+    const g = pivot(p, s * .015, .12, 0), m = this.mat;
+    add(g, brick(.26, .1, .28), m.trim);
     return g;
   }
   heavyPad(p, s) {
-    const g = pivot(p, s * .08, .06, 0), m = this.mat; g.rotation.z = s * -.18;
-    add(g, taper(.36, .24, .42, .62, .7), m.primary, 0, .09);
-    add(g, taper(.33, .14, .37, 1.08, 1.08), m.primary, s * .03, -.1);
-    add(g, chamferBox(.4, .06, .46, .018), m.trim, 0, -.035);
-    add(g, taper(.07, .2, .3, .5, .6, -.05), m.trim, s * .06, .24, 0);
-    add(g, chamferBox(.03, .05, .24, .008), m.accent, s * .195, -.1, 0);
+    const g = pivot(p, s * .05, .08, 0), m = this.mat;
+    add(g, brick(.34, .28, .38, .8, .8), m.primary, 0, .03);
+    add(g, brick(.37, .07, .41, 1, 1, .015), m.trim, 0, -.1);
     return g;
   }
-  /* --- Backpacks (worn at -Z) --- */
+  /* --- Backpacks (gearRoot sits on the back of the chest, facing -Z) --- */
   jetpack() {
-    const m = this.mat, g = pivot(this.torso, 0, .36, -.24);
-    add(g, chamferBox(.24, .36, .16), m.trim);
-    add(g, chamferBox(.1, .2, .05, .015), m.accent, 0, 0, -.085);
+    const m = this.mat, g = pivot(this.gearRoot, 0, .32, -.08);
+    add(g, brick(.24, .4, .18), m.trim);
     this.flames = [];
     for (const s of [-1, 1]) {
-      add(g, cyl(.105, .105, .42, 8), m.primary, s * .19, .02, -.06);
-      add(g, cyl(.03, .105, .13, 8), m.trim, s * .19, .295, -.06);
-      add(g, cyl(.11, .11, .04, 8), m.accent, s * .19, .1, -.06);
-      add(g, cyl(.065, .115, .12, 8), m.metal, s * .19, -.24, -.06);
-      add(g, taper(.03, .26, .2, 1, .4, -.06), m.trim, s * .31, -.06, -.08, 0, 0, s * -.35);
-      const f = pivot(g, s * .19, -.3, -.06);
-      const cone = add(f, cyl(.075, .005, .5, 6), m.accent, 0, -.25); cone.castShadow = false;
+      add(g, brick(.19, .48, .2, .7, .7), m.primary, s * .19, .02, -.05);
+      add(g, brick(.2, .06, .21, 1, 1, .012), m.accent, s * .19, -.08, -.05);
+      add(g, brick(.15, .1, .15), m.suit, s * .19, -.25, -.05);
+      const f = pivot(g, s * .19, -.3, -.05);
+      const cone = add(f, cyl(.075, .005, .5, 4), m.accent, 0, -.25); cone.castShadow = false;
       halo(f, m.flame, .55, 0, -.08, 0);
       this.flames.push(f);
     }
     return g;
   }
   cape() {
-    const m = this.mat, g = pivot(this.torso, 0, .57, -.19);
-    add(g, chamferBox(.5, .07, .09, .02), m.trim, 0, .01, 0);
-    for (const s of [-1, 1]) add(g, cyl(.05, .05, .05, 6), m.accent, s * .22, .02, -.03, PI / 2);
+    const m = this.mat, g = pivot(this.gearRoot, 0, .57, -.03);
+    add(g, brick(.5, .09, .1, 1, 1, .02), m.trim, 0, .01, 0);
     // A chain of hinged panels: each one lags behind the panel above
     this.capeSegs = []; let parent = g;
     for (let i = 0; i < 6; i++) {
       const seg = pivot(parent, 0, i ? -.17 : -.02, i ? 0 : -.03);
-      const w = .46 + i * .035;
-      add(seg, taper(w + .035, .172, .025, w / (w + .035), 1), i === 5 ? m.trim : m.cape, 0, -.086);
+      add(seg, taper(.5, .172, .035), i === 5 ? m.trim : m.cape, 0, -.086);
       this.capeSegs.push(seg); parent = seg;
     }
     return g;
   }
   radar() {
-    const m = this.mat, g = pivot(this.torso, 0, .34, -.25);
-    add(g, chamferBox(.38, .42, .2, .05), m.primary);
-    add(g, chamferBox(.3, .1, .06, .02), m.trim, 0, -.08, -.1);
-    for (let i = -1; i < 2; i++) add(g, chamferBox(.05, .05, .03, .01), m.accent, i * .09, .06, -.105);
-    add(g, cyl(.016, .022, .62, 5), m.metal, .15, .5, 0);
-    this.beacon = add(g, ico(.045), m.accent, .15, .83, 0);
-    halo(g, m.accentHalo, .35, .15, .83, 0);
-    add(g, cyl(.03, .04, .2, 6), m.metal, -.1, .3, 0);
-    this.dish = pivot(g, -.1, .43, 0);
-    add(this.dish, cyl(.21, .05, .1, 8), m.trim, 0, .03, .05, 1.1);
-    add(this.dish, cyl(.012, .012, .2, 5), m.metal, 0, .08, .13, 1.1);
-    add(this.dish, ico(.03), m.accent, 0, .13, .22);
+    const m = this.mat, g = pivot(this.gearRoot, 0, .3, -.1);
+    add(g, brick(.42, .46, .22), m.primary);
+    add(g, brick(.26, .1, .05, 1, 1, .015), m.accent, 0, .02, -.105);
+    add(g, brick(.045, .55, .045, 1, 1, .008), m.metal, .15, .48, 0);
+    this.beacon = add(g, brick(.1, .1, .1, 1, 1, .015), m.accent, .15, .8, 0);
+    halo(g, m.accentHalo, .35, .15, .8, 0);
+    add(g, brick(.05, .2, .05, 1, 1, .008), m.metal, -.1, .3, 0);
+    this.dish = pivot(g, -.1, .45, 0);
+    add(this.dish, brick(.32, .24, .05, 1, 1, .015), m.trim, 0, .04, 0, -.35);
+    add(this.dish, brick(.07, .07, .1, 1, 1, .012), m.accent, 0, .06, .06, -.35);
     return g;
   }
   /* --- Blaster: built along +Z, then turned so the barrel follows the forearm --- */
   buildGun() {
     const m = this.mat, g = this.gun = pivot(this.elbows[1], 0, -.35, .02);
     g.rotation.x = PI / 2;
-    add(g, taper(.055, .16, .08, 1.1, 1.1, .02), m.suit, 0, -.05, 0);
-    add(g, chamferBox(.1, .13, .48, .025), m.gunBody, 0, .08, .1);
-    add(g, taper(.09, .07, .3, .6, .8), m.gunBody, 0, .165, .06);
-    add(g, chamferBox(.07, .1, .18, .02), m.gunBody, 0, .05, -.2);
-    add(g, cyl(.036, .042, .26, 8), m.metal, 0, .09, .44, PI / 2);
-    add(g, cyl(.056, .056, .07, 8), m.gunBody, 0, .09, .56, PI / 2);
-    for (const z of [.36, .42, .48]) add(g, cyl(.05, .05, .02, 8), m.gunGlow, 0, .09, z, PI / 2);
-    for (const s of [-1, 1]) add(g, chamferBox(.015, .035, .34, .005), m.gunGlow, s * .051, .09, .1);
-    add(g, chamferBox(.05, .13, .08, .015), m.gunGlow, 0, -.02, .17);         // energy cell
-    add(g, chamferBox(.03, .05, .06, .01), m.gunGlow, 0, .215, .12);          // sight
+    add(g, brick(.07, .18, .09, 1, 1, .012), m.suit, 0, -.05, 0);
+    add(g, brick(.13, .16, .54), m.gunBody, 0, .09, .08);
+    add(g, brick(.09, .09, .24, 1, 1, .015), m.metal, 0, .09, .44);
+    add(g, brick(.13, .13, .09, 1, 1, .02), m.gunBody, 0, .09, .56);
+    for (const s of [-1, 1]) add(g, brick(.02, .05, .36, 1, 1, .005), m.gunGlow, s * .065, .1, .08);
+    add(g, brick(.07, .14, .1, 1, 1, .015), m.gunGlow, 0, -.03, .19);         // energy cell
+    add(g, brick(.04, .06, .08, 1, 1, .01), m.gunGlow, 0, .19, .14);          // sight
     this.foregrip = pivot(g, .03, .02, .17);
     this.muzzle = pivot(g, 0, .09, .62);
     this.flash = halo(this.muzzle, haloMaterial('#fff', 1), .9, 0, 0, .05);
@@ -727,6 +710,16 @@ class Character {
 
   /** Apply a look instantly: parts toggle on/off, colors go straight to shared materials. */
   setLook(k) {
+    const b = BUILDS[k.build];
+    this.shapes.forEach((parts, i) => parts.forEach(p => p.visible = i === k.build));
+    this.head.scale.set(...b.head);
+    this.gearRoot.position.z = -b.depth / 2;
+    for (let i = 0; i < 2; i++) {
+      const s = i ? -1 : 1;
+      this.arms[i].position.x = this.pads[i].group.position.x = s * (b.chest + b.arm) / 2;
+      this.pads[i].group.scale.setScalar(b.arm / .21);
+      this.legs[i].position.x = s * (b.leg / 2 + .004);
+    }
     this.helmets.forEach((h, i) => h.visible = i === k.helmet);
     this.gear.forEach((g, i) => { if (g) g.visible = i === k.gear; });
     this.pads.forEach((p, i) => {      // asymmetric = heavy on the right (i = 1), light on the left
@@ -734,6 +727,7 @@ class Character {
       p.heavy.visible = heavy; p.light.visible = !heavy;
     });
     const m = this.mat;
+    m.skin.color.set(k.skin); m.skin.emissive.set(k.skin).multiplyScalar(.22); m.hair.color.set(k.hair); m.pants.color.set(k.primary).lerp(new THREE.Color('#221a45'), .6);
     m.primary.color.set(k.primary); m.trim.color.set(k.trim); m.cape.color.set(k.trim).lerp(new THREE.Color(k.primary), .25);
     m.accent.color.set(k.accent).multiplyScalar(.35); m.accent.emissive.set(k.accent);
     m.accentHalo.color.set(k.accent); m.flame.color.set(k.accent);
@@ -830,25 +824,27 @@ const hero = new Character();
 scene.add(hero.root);
 
 /* ---------- 6. Locker UI ---------- */
-const HELMETS = ['Recon Visor', 'Heavy Trooper', 'Cyber Hood', 'Mecha Crest'];
+const HELMETS = ['Recon Visor', 'Heavy Trooper', 'Cyber Hood', 'Mecha Crest', 'No Helmet'];
 const GEAR = ['None', 'Twin Thruster Jetpack', 'Tactical Cape', 'Radar Pack'];
 const SHOULDERS = ['Light Pads', 'Heavy Pauldrons', 'Asymmetric'];
 const ARMOR = ['#ffffff', '#ff5a4a', '#ff9f1c', '#ffd23f', '#3ddc84', '#14b8a6', '#2e8bff', '#7c4dff', '#ff66c4', '#3a3553'];
 const NEON = ['#38e8ff', '#5dff8f', '#fff04a', '#ff9d2e', '#ff4438', '#ff4fc3', '#b06bff', '#ffffff'];
+const TONES = ['#ffe0c7', '#f5c19a', '#dc9a6c', '#b87448', '#8a5132', '#5a3424', '#7ee08a', '#8cc8ff'];
+const HAIR = ['#2b2130', '#6b3f22', '#b8692e', '#f2c14e', '#e8553a', '#ff66c4', '#7c4dff', '#17b8a6', '#ffffff'];
 const KITS = [   // name, primary, trim, accent
   ['Sunburst', '#ffd23f', '#ff5a4a', '#38e8ff'], ['Reef', '#14b8a6', '#ffffff', '#fff04a'], ['Bubblegum', '#ff66c4', '#ffffff', '#38e8ff'],
   ['Storm', '#2e8bff', '#ffd23f', '#5dff8f'], ['Shadow', '#3a3553', '#7c4dff', '#ff4fc3'], ['Snowfox', '#ffffff', '#ff9f1c', '#ff4438']];
 const SKINS = [  // name, body, glow
   ['Classic', '#ffffff', '#38e8ff'], ['Lava', '#3a3553', '#ff9d2e'], ['Toxic', '#7c4dff', '#5dff8f'],
   ['Candy', '#ff66c4', '#fff04a'], ['Gold', '#ffb81c', '#ff4438'], ['Ocean', '#2e8bff', '#ffffff']];
-const DEFAULT_LOOK = { helmet: 0, gear: 1, shoulders: 1, primary: '#2e8bff', trim: '#ffffff', accent: '#fff04a', gunBody: '#ffffff', gunGlow: '#ff9d2e' };
+const DEFAULT_LOOK = { build: 0, skin: '#f5c19a', hair: '#6b3f22', helmet: 4, gear: 1, shoulders: 1, primary: '#2e8bff', trim: '#ffffff', accent: '#fff04a', gunBody: '#ffffff', gunGlow: '#ff9d2e' };
 
 /** Load the saved look, ignoring anything that is missing or not valid. */
 function loadLook() {
   const look = { ...DEFAULT_LOOK };
   try {
     const saved = JSON.parse(localStorage.getItem('skyArena.look')) || {};
-    const max = { helmet: 4, gear: 4, shoulders: 3 };
+    const max = { build: BUILDS.length, helmet: HELMETS.length, gear: 4, shoulders: 3 };
     for (const k in look) {
       const v = saved[k];
       if (k in max ? Number.isInteger(v) && v >= 0 && v < max[k] : /^#[0-9a-f]{6}$/i.test(v)) look[k] = v;
@@ -860,6 +856,7 @@ const look = loadLook();
 
 const TABS = [
   // id, label, camera framing {yaw, dist, h}
+  { id: 'body', label: 'Body', view: { yaw: -.45, dist: 4.4, h: 1.05 } },
   { id: 'helmet', label: 'Helmet', view: { yaw: -.45, dist: 2.7, h: 1.62 } },
   { id: 'gear', label: 'Gear', view: { yaw: PI - .55, dist: 4, h: 1.2 } },
   { id: 'shoulders', label: 'Shoulders', view: { yaw: -.3, dist: 3, h: 1.45 } },
@@ -867,7 +864,7 @@ const TABS = [
   { id: 'blaster', label: 'Blaster', view: { yaw: -1.05, dist: 3, h: 1.2 } }
 ];
 const orbit = { yaw: -.45, pitch: -.1, dist: 4.4, h: 1.05, goal: { dist: 4.4, h: 1.05, yaw: null }, idle: 0 };
-let activeTab = 'helmet';
+let activeTab = 'body';
 
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const thumbs = [];                      // {slot, index, canvas}
@@ -903,6 +900,7 @@ function presetRow(title, presets, keys) {
   return el('section', { className: 'slot' }, el('h2', { textContent: title }), row);
 }
 const paneContent = {
+  body: () => [cardGrid('build', BUILDS.map(b => b.name)), swatchRow('Skin', 'skin', TONES), swatchRow('Hair', 'hair', HAIR)],
   helmet: () => [cardGrid('helmet', HELMETS)],
   gear: () => [cardGrid('gear', GEAR)],
   shoulders: () => [cardGrid('shoulders', SHOULDERS)],
@@ -949,7 +947,8 @@ function randomize() {
   // Always change every part, so each press looks different
   const other = (n, now) => (now + 1 + Math.floor(Math.random() * (n - 1))) % n;
   change({
-    helmet: other(4, look.helmet), gear: other(4, look.gear), shoulders: other(3, look.shoulders),
+    build: other(BUILDS.length, look.build), skin: pick(TONES), hair: pick(HAIR),
+    helmet: other(HELMETS.length, look.helmet), gear: other(4, look.gear), shoulders: other(3, look.shoulders),
     primary, trim, accent: pick(NEON), gunBody: pick(ARMOR), gunGlow: pick(NEON)
   });
 }
@@ -968,18 +967,19 @@ function drawThumbs(dt) {
   thumbWait -= dt;
   if (!thumbsDirty || thumbWait > 0 || state !== 'locker') return;
   thumbsDirty = false; thumbWait = .15;  // limit redraws while a color picker is dragged
-  model.animate(.5, { speed: 0, grounded: true, vy: 0, pitch: -.45, ready: true, fold: 1, stride: 1, twist: 0, look: 0, time: 1 });
   const ratio = renderer.getPixelRatio(), w = 250, h = 200;
   if (canvas.width < w || canvas.height < h) return;
   renderer.setScissorTest(true);
   renderer.setViewport(0, 0, w / ratio, h / ratio); renderer.setScissor(0, 0, w / ratio, h / ratio);
   const shots = {
+    build: [[1.5, 1.7, 5], [0, 1.12, 0]],
     helmet: [[1, 2.05, 2.2], [0, 1.99, 0]],
     gear: [[1.9, 2.1, -3.7], [0, 1.32, 0]],
     shoulders: [[-.5, 1.95, 3], [0, 1.6, 0]]
   };
   for (const t of thumbs) {
     model.setLook({ ...look, [t.slot]: t.index });
+    model.animate(.5, { speed: 0, grounded: true, vy: 0, pitch: -.45, ready: true, fold: 1, stride: 1, twist: 0, look: 0, time: 1 });
     const [from, to] = shots[t.slot];
     thumbCam.position.set(...from); thumbCam.lookAt(...to);
     renderer.render(thumbScene, thumbCam);
@@ -1488,7 +1488,7 @@ function frame(now) {
   renderer.render(scene, camera);
 }
 
-openTab('helmet', false);
+openTab('body', false);
 change({}, false);                      // push the starting look everywhere
 resize(); setState('locker'); updateHud();
 if (location.hash === '#debug') window.game = { THREE, player, aim, look, drones, solids, stats, keys, mouse, target, bolts, hero, camera, orbit, renderer, rayConvex, rayWorld, get state() { return state; } };
