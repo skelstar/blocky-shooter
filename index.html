@@ -209,6 +209,8 @@ input[type=range]{accent-color:var(--coral);width:100%;height:28px}
 // If the CDN or WebGL is unavailable, say so instead of leaving a blank page.
 function showFatal(msg){ const e=document.getElementById('error'); e.textContent=msg; e.hidden=false; }
 </script>
+<!-- Optional local settings (gitignored, not in the Docker image); a 404 here is harmless. -->
+<script src="config.local.js"></script>
 <script type="module">
 /* =====================================================================
    BLOCKY SHOOTER - low-poly third-person shooter prototype
@@ -500,6 +502,27 @@ for (const [x, z, w, d, h, c] of [
   [13, -14, 3, 3, 1.4, 'sun'], [-12, -15, 5, 1.2, 1.05, 'teal'], [23, -21, 4, 4, 2.2, 'violet'], [20, -21, 2, 3, 1.05, 'white'],
   [24, -9, 1.2, 5, 1.05, 'coral'], [-25, 6, 5, 1.2, 1.05, 'violet'], [-20, -26, 1.2, 5, 1.05, 'sun'], [12, 10, 2, 2, 1.4, 'violet'], [-12, 10, 2, 2, 1.4, 'coral']
 ]) block(x, z, w, d, h, c);
+// Heal boxes: stand beside one to heal; full health grows lost arms back.
+// KEEP IN STEP with HEAL_BOXES in server/server.js (and ARENA in server/bots.js).
+const HEAL_BOXES = [[0, 31], [31, -2], [-31, 2], [-6, -17], [17, -31]];
+const HEAL_RANGE = 2.4;
+const healGreen = glow('#4dff9a', .9);
+const healBoxes = HEAL_BOXES.map(([x, z]) => {
+  add(scene, chamferBox(1.4, 1.1, 1.4, .12), mats.white, x, .55, z);
+  add(scene, cached('hb1', () => new THREE.BoxGeometry(.9, .12, .3)), healGreen, x, 1.12, z).castShadow = false;   // cross on top
+  add(scene, cached('hb2', () => new THREE.BoxGeometry(.3, .12, .9)), healGreen, x, 1.12, z).castShadow = false;
+  for (const [dx, dz, ry] of [[0, .71, 0], [0, -.71, 0], [.71, 0, PI / 2], [-.71, 0, PI / 2]]) {                  // cross on each side
+    const g = pivot(scene, x + dx, .55, z + dz); g.rotation.y = ry;
+    add(g, cached('hb3', () => new THREE.BoxGeometry(.6, .16, .04)), healGreen).castShadow = false;
+    add(g, cached('hb4', () => new THREE.BoxGeometry(.16, .6, .04)), healGreen).castShadow = false;
+  }
+  const ring = new THREE.Mesh(new THREE.RingGeometry(HEAL_RANGE - .12, HEAL_RANGE, 40),                           // shows how close to stand
+    new THREE.MeshBasicMaterial({ color: '#4dff9a', transparent: true, opacity: .35, depthWrite: false, side: THREE.DoubleSide }));
+  ring.rotation.x = -PI / 2; ring.position.set(x, .03, z); scene.add(ring);
+  const orb = add(scene, ico(.2), healGreen, x, 1.7, z); orb.castShadow = false;
+  solidBox(x, z, 1.4, 1.4, 0, 1.1);
+  return { x, z, orb, ring };
+});
 for (const sx of [-1, 1]) {
   pillar(sx * 10, -23, 1.1, 5.5, 'white');
   pillar(sx * 30.5, 30.5, 1.7, 9, 'violet');
@@ -1094,7 +1117,7 @@ function sfx(name) {
     // wave, start Hz, end Hz, seconds, volume
     const [type, f0, f1, len, vol] = {
       shoot: ['square', 880, 190, .1, .035], hit: ['triangle', 1300, 900, .07, .12], boom: ['sawtooth', 320, 40, .35, .11],
-      jump: ['sine', 260, 520, .13, .09], pad: ['sine', 220, 1250, .45, .14], land: ['triangle', 150, 60, .1, .12], click: ['sine', 620, 880, .07, .07]
+      jump: ['sine', 260, 520, .13, .09], pad: ['sine', 220, 1250, .45, .14], heal: ['sine', 520, 780, .12, .06], land: ['triangle', 150, 60, .1, .12], click: ['sine', 620, 880, .07, .07]
     }[name];
     const t = audio.currentTime, o = audio.createOscillator(), g = audio.createGain();
     o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + len);
@@ -1604,6 +1627,10 @@ function frame(now) {
       p.kick = Math.max(0, p.kick - dt * 3); p.disc.position.y = .17 + p.kick * .35;
       p.rings.forEach((r, i) => { const t = (time * .7 + i / 3) % 1; r.position.y = .2 + t * 1.8; r.scale.setScalar(1 - t * .45); r.material.opacity = (1 - t) * .8; });
     }
+    for (const b of healBoxes) {
+      b.orb.position.y = 1.7 + Math.sin(time * 2 + b.x) * .12; b.orb.rotation.y = time * 1.5;
+      b.ring.material.opacity = .25 + Math.sin(time * 3 + b.z) * .1;
+    }
     clouds.rotation.y += dt * .004;
   }
   // Sky follows the camera; the shadow area follows the hero, snapped to stop shimmering
@@ -1690,10 +1717,15 @@ const net = (() => {
     peers.delete(id);
   }
   /** Show a player's injuries, dropping any arm that has just come off. */
-  function setHurt(p, hurt) {
+  function setHurt(p, hurt, healing = false) {
     const w = Object.fromEntries(Object.keys(HEALTHY).map(k => [k, !!hurt?.[k]]));
     const body = p === me ? hero : p.body, shown = p === me ? state !== 'locker' : p.state?.in;
+    const regrown = healing && ARM_ZONES.some(z => p.hurt[z] && !w[z]);
     p.hurt = w;
+    if (regrown && shown) {
+      burst(body.root.position, '#4dff9a', 30, 6);
+      if (p === me) { sfx('pad'); say('Fully healed: your arms grew back!'); }
+    }
     for (const arm of body.setWounds(w)) {
       if (!shown) continue;
       scene.add(arm);
@@ -1720,8 +1752,13 @@ const net = (() => {
   function setStats({ id, hp, kills, dead, hurt }) {
     const p = id === me.id ? me : peers.get(id); if (!p) return;
     if (p === me && hp < me.hp) { shake = 1.2; sfx('hit'); $('hurt').classList.remove('on'); void $('hurt').offsetWidth; $('hurt').classList.add('on'); }
+    const healing = hp > p.hp && !p.dead && !dead;                            // healing at a box (not a respawn)
+    if (healing && (p !== me || state === 'play')) {
+      if (p === me) sfx('heal');
+      burst(p === me ? player.pos : p.body.root.position, '#4dff9a', 4, 2);
+    }
     p.hp = num(hp, 0, 100); p.kills = num(kills, 0, 99); p.dead = !!dead;
-    setHurt(p, hurt);
+    setHurt(p, hurt, healing);
     if (p !== me && p.tag) { drawTag(p.tag.material.map.image, p.name, p.hp); p.tag.material.map.needsUpdate = true; }
     scoreboard();
   }
@@ -1753,7 +1790,10 @@ const net = (() => {
     setPeerState(p, s); setStats({ id, hp: hp ?? p.hp, kills: kills ?? p.kills, dead: dead ?? p.dead, hurt: hurt ?? p.hurt }); refresh();
   }
   function connect() {
-    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+    // config.local.js may set window.BLOCKY_CONFIG.server (e.g. 'blocky-shooter.skelstar.io') to play against a remote server.
+    const remote = window.BLOCKY_CONFIG?.server?.trim();
+    ws = new WebSocket(remote ? `${/^(localhost|127\.|192\.168\.)/.test(remote) ? 'ws' : 'wss'}://${remote}/ws`
+                              : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
     ws.onopen = () => { online = true; post({ type: 'hello', name: myName(), look }); refresh(); };
     ws.onmessage = (e) => {
       let m; try { m = JSON.parse(e.data); } catch { return; }
