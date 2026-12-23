@@ -1,4 +1,4 @@
-// Sky Arena server: serves the game and passes player updates between browsers.
+// Blocky Shooter server: serves the game and passes player updates between browsers.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { WebSocketServer } from 'ws';
@@ -125,4 +125,4 @@ setInterval(() => {
 }, 10000);
 
 process.on('SIGTERM', () => process.exit(0));
-http.listen(PORT, () => console.log(`Sky Arena on http://localhost:${PORT}`));
+http.listen(PORT, () => console.log(`Blocky Shooter on http://localhost:${PORT}`));

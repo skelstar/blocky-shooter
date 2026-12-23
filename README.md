@@ -1,4 +1,4 @@
-# Sky Arena
+# Blocky Shooter
 
 A low-poly third-person shooter for the browser.
 
@@ -27,5 +27,5 @@ Arm and leg hits take half as much health as body hits.
 The rules are at the top of `server/server.js`.
 
 ## Docker
-    docker build -t sky-arena .
-    docker run -p 3000:3000 sky-arena
+    docker build -t blocky-shooter .
+    docker run -p 3000:3000 blocky-shooter
