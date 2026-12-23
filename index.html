@@ -98,6 +98,10 @@ kbd{font:700 13px/1 Rubik,sans-serif;background:var(--tile);border-radius:6px;pa
 #health[hidden],#match[hidden]{display:none}
 #health i{display:block;height:100%;background:#3ddc84;transition:width .15s}
 #health b{position:absolute;inset:0;text-align:center;font-size:13px;line-height:18px;color:#fff}
+#nade{position:absolute;bottom:84px;left:50%;transform:translateX(-50%);width:min(220px,36vw);height:14px;background:var(--ink);border-radius:9px;overflow:hidden;border:3px solid var(--panel)}
+#nade[hidden]{display:none}
+#nade i{display:block;height:100%;width:0;background:#ffc531}
+#nade b{position:absolute;top:0;bottom:0;width:3px;background:#fff;opacity:.85}
 #injuries{position:absolute;bottom:52px;left:0;right:0;text-align:center;font-weight:700;color:#fff;-webkit-text-stroke:4px var(--ink);paint-order:stroke fill}
 #hurt{position:absolute;inset:0;pointer-events:none;opacity:0;box-shadow:inset 0 0 120px 30px #ff3b2f}
 #hurt.on{animation:hurt .35s}
@@ -177,6 +181,7 @@ input[type=range]{accent-color:var(--coral);width:100%;height:28px}
   <div id="match" hidden><small id="goal">First to 5</small><ol id="board"></ol></div>
   <div id="banner" role="status"></div>
   <div id="health" hidden><i id="hpfill"></i><b id="hpnum">100</b></div>
+  <div id="nade" hidden><i></i><b></b></div>
   <div id="injuries" role="status"></div>
   <div id="hurt"></div>
   <div id="cross"><i></i><i></i><i></i><i></i><i></i>
@@ -188,6 +193,7 @@ input[type=range]{accent-color:var(--coral);width:100%;height:28px}
     <dt><kbd>Space</kbd></dt><dd>Jump</dd>
     <dt><kbd>Left click</kbd></dt><dd>Fire</dd>
     <dt><kbd>Right click</kbd></dt><dd>Zoom</dd>
+    <dt><kbd>G</kbd></dt><dd>Hold, release to throw a grenade</dd>
     <dt><kbd>C</kbd> <kbd>Tab</kbd></dt><dd>Locker</dd>
     <dt><kbd>M</kbd></dt><dd>Sound on/off</dd>
   </dl>
@@ -1117,7 +1123,7 @@ function sfx(name) {
     // wave, start Hz, end Hz, seconds, volume
     const [type, f0, f1, len, vol] = {
       shoot: ['square', 880, 190, .1, .035], hit: ['triangle', 1300, 900, .07, .12], boom: ['sawtooth', 320, 40, .35, .11],
-      jump: ['sine', 260, 520, .13, .09], pad: ['sine', 220, 1250, .45, .14], heal: ['sine', 520, 780, .12, .06], land: ['triangle', 150, 60, .1, .12], click: ['sine', 620, 880, .07, .07]
+      jump: ['sine', 260, 520, .13, .09], pad: ['sine', 220, 1250, .45, .14], heal: ['sine', 520, 780, .12, .06], land: ['triangle', 150, 60, .1, .12], click: ['sine', 620, 880, .07, .07], tick: ['square', 1500, 1400, .04, .03], toss: ['sine', 300, 140, .18, .09]
     }[name];
     const t = audio.currentTime, o = audio.createOscillator(), g = audio.createGain();
     o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + len);
@@ -1586,6 +1592,140 @@ function updateShooting(dt) {
 }
 const FORWARD = V(0, 0, 1);
 
+/* ---------- 10b. Grenades ----------
+   Hold G to pull the pin, release to throw: the longer the hold (up to `charge`), the harder the throw.
+   The fuse starts at the pin, so holding until it runs out blows up in your hand.
+   The thrower's browser flies the grenade and reports where it went off; the server does the damage.
+   Everyone else gets the throw and flies their own copy, then blows it up where the server says. */
+const NADE = { fuse: 3.2, charge: 1.5, slow: 6, fast: 28, gravity: 22, radius: 6, cool: 1.3 };   // radius: KEEP IN STEP with NADE_RADIUS in server.js
+const nade = { held: 0, charging: false, lock: false, cool: 0, beep: 0 };
+const nades = [], blasts = [];
+const nadeBody = flat('#4b6b3f'), nadeCap = flat('#2d3a2b'), nadeLamp = glow('#ff3b2f', 1.6);
+const boomLight = new THREE.PointLight('#ffb040', 0, 20); scene.add(boomLight);
+function makeNade() {
+  const g = pivot(scene);
+  add(g, ico(.17, 1), nadeBody); add(g, cyl(.05, .07, .1, 6), nadeCap, 0, .18);
+  const lamp = add(g, ico(.055), nadeLamp, 0, .24); lamp.castShadow = false;
+  return { g, lamp };
+}
+const handNade = makeNade(); handNade.g.visible = false;
+
+function nadeBounce(n, nx, ny, nz) {
+  const v = n.vel, vn = v.x * nx + v.y * ny + v.z * nz;
+  if (vn >= 0) return;
+  if (n.mine && vn < -5) sfx('land');
+  v.x -= 1.45 * vn * nx; v.y -= 1.45 * vn * ny; v.z -= 1.45 * vn * nz;    // loses over half its speed each bounce
+  if (ny > .5) { v.x *= .78; v.z *= .78; if (Math.abs(v.y) < 1.4) v.y = 0; } else v.multiplyScalar(.85);
+}
+/** Push a grenade out of a solid it has sunk into, and bounce it. */
+function nadeCollide(n, s) {
+  const p = n.pos, r = .17;
+  if (s.kind === 'pillar') {
+    const dx = p.x - s.x, dz = p.z - s.z, dist = Math.hypot(dx, dz) || 1e-4;
+    if (dist >= s.r + r || p.y >= s.y1 + r || p.y <= s.y0 - r) return;
+    const side = s.r + r - dist, up = s.y1 + r - p.y;
+    if (up < side) { p.y += up; return nadeBounce(n, 0, 1, 0); }
+    p.x += dx / dist * side; p.z += dz / dist * side; return nadeBounce(n, dx / dist, 0, dz / dist);
+  }
+  if (p.x < s.x - s.hw - r || p.x > s.x + s.hw + r || p.z < s.z - s.hd - r || p.z > s.z + s.hd + r) return;
+  const top = s.top(clamp(p.x, s.x - s.hw, s.x + s.hw), clamp(p.z, s.z - s.hd, s.z + s.hd));
+  if (p.y >= top + r || p.y <= s.y0 - r) return;
+  // Leave by whichever face is closest: [depth, normal x, y, z]
+  const [d, nx, ny, nz] = [
+    [top + r - p.y, 0, 1, 0], [p.y - (s.y0 - r), 0, -1, 0],
+    [s.x + s.hw + r - p.x, 1, 0, 0], [p.x - (s.x - s.hw - r), -1, 0, 0],
+    [s.z + s.hd + r - p.z, 0, 0, 1], [p.z - (s.z - s.hd - r), 0, 0, -1]
+  ].reduce((a, b) => b[0] < a[0] ? b : a);
+  p.x += nx * d; p.y += ny * d; p.z += nz * d;
+  nadeBounce(n, nx, ny, nz);
+}
+function stepNade(n, dt) {
+  const k = Math.ceil(dt / .016), h = dt / k;
+  for (let i = 0; i < k; i++) {
+    n.vel.y -= NADE.gravity * h; n.pos.addScaledVector(n.vel, h);
+    for (const s of solids) nadeCollide(n, s);
+  }
+}
+function spawnNade(from, vel, fuse, mine, id) {
+  if (nades.length >= 24) { const old = nades.shift(); scene.remove(old.g); }
+  const { g, lamp } = makeNade();
+  nades.push({ g, lamp, pos: from.clone(), vel: vel.clone(), life: fuse, mine, id, spin: V(rand(-6, 6), 0, rand(-6, 6)) });
+}
+
+function explode(at, mine) {
+  burst(at, '#ffb347', 40, 12); burst(at, '#ff5a4a', 24, 8); burst(at, '#ffffff', 10, 14);
+  boomLight.position.copy(at); boomLight.intensity = 45;
+  blasts.push({ at: at.clone(), t: 0, mesh: new THREE.Mesh(ico(1, 2),
+    new THREE.MeshBasicMaterial({ color: '#ffd27a', transparent: true, opacity: .6, depthWrite: false, toneMapped: false, fog: false })) });
+  scene.add(blasts.at(-1).mesh); blasts.at(-1).mesh.position.copy(at);
+  sfx('boom'); shake = Math.max(shake, 3.2 * clamp(1 - player.pos.distanceTo(at) / 28, 0, 1));
+  if (mine) for (const d of drones) if (d.alive && d.g.position.distanceTo(at) < NADE.radius) for (let i = 0; i < 3 && d.alive; i++) d.hit(d.g.position);
+}
+
+/** Where the grenade sits in your hand, kept out of walls. Returns a shared vector: copy it. */
+function nadeHand() {
+  _a.copy(player.pos).setY(player.pos.y + 1.4);
+  _b.copy(_a).addScaledVector(camDir, .6).addScaledVector(camRight, .28);
+  _d.copy(_b).sub(_a); const len = _d.length(); _d.divideScalar(len);
+  const wall = rayWorld(_a, _d, len, .1);
+  if (wall < len) _b.copy(_a).addScaledVector(_d, Math.max(0, wall - .05));
+  return _b;
+}
+function throwNade() {
+  const speed = lerp(NADE.slow, NADE.fast, clamp(nade.held / NADE.charge, 0, 1));
+  const from = nadeHand().clone(), vel = camDir.clone().setY(camDir.y + .22).normalize().multiplyScalar(speed);
+  const fuse = Math.max(0, NADE.fuse - nade.held);
+  net.nade(from, vel, fuse); spawnNade(from, vel, fuse, true, net.me.id); sfx('toss');
+}
+function nadeInHand() {
+  const at = handNade.g.position.clone();
+  net.nade(at, V(), 0); net.boom(at); explode(at, true);
+}
+
+function updateGrenades(dt) {
+  nade.cool -= dt;
+  const w = net.me.hurt, armless = w.armL && w.armR, canThrow = state === 'play' && !net.dead && !armless;
+  if (!canThrow) nade.lock = keys.has('KeyG');            // a key held through a drop-in or death doesn't count
+  else if (!keys.has('KeyG')) nade.lock = false;
+  if (canThrow && !nade.charging && !nade.lock && nade.cool <= 0 && keys.has('KeyG')) { nade.charging = true; nade.held = 0; nade.beep = 0; }
+  if (nade.charging) {
+    if (!canThrow) nade.charging = false;                  // paused, died or lost both arms: put the pin back
+    else {
+      nade.held += dt;
+      handNade.g.position.copy(nadeHand()); handNade.g.visible = true;
+      handNade.g.rotation.y += dt * 3;
+      const at = nade.held / NADE.fuse, interval = lerp(.45, .08, at);
+      if ((nade.beep -= dt) <= 0) { sfx('tick'); nade.beep = interval; }
+      handNade.lamp.visible = nade.beep > interval * .5;
+      if (nade.held >= NADE.fuse) { nade.charging = false; nade.lock = true; nade.cool = NADE.cool; nadeInHand(); }
+      else if (!keys.has('KeyG')) { nade.charging = false; nade.cool = NADE.cool; throwNade(); }
+    }
+    if (!nade.charging) handNade.g.visible = false;
+  }
+  const meter = $('nade'); meter.hidden = !nade.charging;
+  if (nade.charging) {
+    const fill = meter.firstElementChild, at = nade.held / NADE.fuse;
+    fill.style.width = (at * 100).toFixed(1) + '%';
+    fill.style.background = nade.held < NADE.charge ? '#ffc531' : `hsl(${Math.round(lerp(30, 0, clamp((nade.held - NADE.charge) / (NADE.fuse - NADE.charge), 0, 1)))} 95% 55%)`;
+    meter.lastElementChild.style.left = (NADE.charge / NADE.fuse * 100) + '%';      // full power from here on; past it you are only cooking
+  }
+
+  for (let i = nades.length - 1; i >= 0; i--) {
+    const n = nades[i]; n.life -= dt;
+    if (n.life > -2) stepNade(n, dt);
+    n.g.position.copy(n.pos); n.g.rotation.x += n.spin.x * dt; n.g.rotation.z += n.spin.z * dt;
+    n.lamp.visible = Math.sin(n.life * (6 + 14 / Math.max(.2, n.life + .2))) > 0;
+    if (n.mine && n.life <= 0) { nades.splice(i, 1); scene.remove(n.g); explode(n.pos, true); net.boom(n.pos); }
+    else if (!n.mine && n.life < -1.5 || n.pos.y < -40) { nades.splice(i, 1); scene.remove(n.g); }   // other people's: wait for the server's word
+  }
+  boomLight.intensity = damp(boomLight.intensity, 0, 9, dt);
+  for (let i = blasts.length - 1; i >= 0; i--) {
+    const b = blasts[i]; b.t += dt / .3;
+    if (b.t >= 1) { scene.remove(b.mesh); b.mesh.material.dispose(); blasts.splice(i, 1); continue; }
+    b.mesh.scale.setScalar(lerp(.4, NADE.radius * .65, ease(b.t))); b.mesh.material.opacity = .6 * (1 - b.t);
+  }
+}
+
 /* ---------- 11. Main loop ---------- */
 function resize() {
   renderer.setSize(innerWidth, innerHeight, false);
@@ -1621,7 +1761,7 @@ function frame(now) {
       look: inLocker ? clamp(wrap(orbit.yaw), -.6, .6) * (Math.abs(wrap(orbit.yaw)) < 1.7 ? .7 : 0) : 0   // glance at the camera
     });
     for (const d of drones) d.update(dt);
-    updateCamera(dt); updateShooting(dt); updateParticles(dt);
+    updateCamera(dt); updateShooting(dt); updateGrenades(dt); updateParticles(dt);
 
     for (const p of pads) {
       p.kick = Math.max(0, p.kick - dt * 3); p.disc.position.y = .17 + p.kick * .35;
@@ -1804,6 +1944,12 @@ const net = (() => {
       else if (m.type === 'stats') setStats(m);
       else if (m.type === 'mode') setGame(m);
       else if (m.type === 'shot') ghostShot(m);
+      else if (m.type === 'nade') spawnNade(V(...m.from), V(...m.vel), num(m.fuse, 0, NADE.fuse), false, m.id);
+      else if (m.type === 'boom') {
+        const k = nades.findIndex(n => !n.mine && n.id === m.id);
+        if (k >= 0) { scene.remove(nades[k].g); nades.splice(k, 1); }
+        explode(V(...m.pos), false);
+      }
       else if (m.type === 'spawn') { if (m.id === me.id) respawn(); }
       else if (m.type === 'down') {
         const p = m.id === me.id ? null : peers.get(m.id);
@@ -1811,7 +1957,8 @@ const net = (() => {
         else burst(_h.copy(player.pos).setY(player.pos.y + 1), look.primary, 40, 9);
         sfx('boom');
         const head = m.head ? 'Headshot! ' : '';
-        if (m.id === me.id) say(`${head}${nameOf(m.by)} got you!`); else if (m.by === me.id) say(`${head}You got ${nameOf(m.id)}!`); else say(`${head}${nameOf(m.by)} got ${nameOf(m.id)}`);
+        if (m.by === m.id) say(m.id === me.id ? 'You blew yourself up!' : `${nameOf(m.id)} blew themselves up`);
+        else if (m.id === me.id) say(`${head}${nameOf(m.by)} got you!`); else if (m.by === me.id) say(`${head}You got ${nameOf(m.id)}!`); else say(`${head}${nameOf(m.by)} got ${nameOf(m.id)}`);
       } else if (m.type === 'win') say(m.team ? (m.team === 'humans' ? 'Your team wins!' : 'The bots win!') : m.id === me.id ? 'You win!' : `${nameOf(m.id)} wins!`, 6);
       else if (m.type === 'reset') say(`New match: first to ${game.winAt}`);
     };
@@ -1846,7 +1993,9 @@ const net = (() => {
     get dead() { return me.dead; },
     targets: () => [...peers.values()].filter(p => hittable(p) && !friend(p)),   // bolts pass through team-mates
     shot: (from, to) => post({ type: 'shot', from: from.toArray(), to: to.toArray() }),
-    hit: (p, zone) => post({ type: 'hit', id: p.id, zone })
+    hit: (p, zone) => post({ type: 'hit', id: p.id, zone }),
+    nade: (from, vel, fuse) => post({ type: 'nade', from: from.toArray(), vel: vel.toArray(), fuse }),
+    boom: (at) => post({ type: 'boom', pos: at.toArray() })
   };
 })();
 

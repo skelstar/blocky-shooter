@@ -2,7 +2,7 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { WebSocketServer } from 'ws';
-import { makeBot, placeBot, thinkBot } from './bots.js';
+import { makeBot, placeBot, thinkBot, canSee } from './bots.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const GAME = new URL('../index.html', import.meta.url);
@@ -11,12 +11,15 @@ const MAX_PLAYERS = 12;
 const WIN_AT = 5, RESPAWN_MS = 3000, SHIELD_MS = 2000, RESET_MS = 6000;
 // Health lost per hit, by body part. A headshot is always fatal.
 const DAMAGE = { head: 100, torso: 10, armL: 5, armR: 5, legL: 5, legR: 5 };
-const ARM_HITS = 2;                     // hits before an arm comes off
+const ARM_HITS = 2, ARM_ZONES = ['armL', 'armR'];                     // hits before an arm comes off
 const TEAM_WIN_AT = 10, MAX_BOTS = 6, TICK_MS = 66;
 // Heal boxes: stand within HEAL_RANGE of one to gain HEAL_AMOUNT health every HEAL_MS.
 // Reaching full health grows back lost arms. KEEP IN STEP with HEAL_BOXES in index.html and ARENA in bots.js.
 const HEAL_BOXES = [[0, 31], [31, -2], [-31, 2], [-6, -17], [17, -31]];
 const HEAL_RANGE = 2.4, HEAL_AMOUNT = 3, HEAL_MS = 500;
+// Grenades: damage is NADE_DAMAGE at the centre, falling to nothing at NADE_RADIUS, and cover blocks it.
+// KEEP NADE_RADIUS IN STEP with NADE.radius in index.html.
+const NADE_RADIUS = 6, NADE_DAMAGE = 120, NADE_GAP_MS = 900, NADE_LIFE_MS = 5000, NADE_MAX_LIVE = 3, NADE_MAX_SPEED = 40;
 
 const http = createServer(async (req, res) => {
   const path = req.url.split('?')[0];
@@ -84,18 +87,44 @@ function hit(from, to, zone) {
   if (!Object.hasOwn(DAMAGE, zone)) zone = 'torso';
   if (to.hurt[zone] && zone.startsWith('arm')) return;     // that arm is already gone
   from.lastHit = now;
-  to.hp = Math.max(0, to.hp - DAMAGE[zone]);
-  if (zone in to.armHits) to.hurt[zone] = ++to.armHits[zone] >= ARM_HITS;
+  strike(from, to, DAMAGE[zone], zone);
+}
+
+/** Take health off someone, and handle injuries, kills and the end of the match. */
+function strike(from, to, amount, zone) {
+  to.hp = Math.max(0, to.hp - amount);
+  if (zone === 'blast') {                                  // big blasts wind you and can take an arm
+    if (amount >= 20) to.hurt.torso = true;
+    const arms = ARM_ZONES.filter((a) => !to.hurt[a]);
+    if (amount >= 35 && arms.length) { const a = arms[Math.floor(Math.random() * arms.length)]; to.hurt[a] = true; to.armHits[a] = ARM_HITS; }
+  } else if (zone in to.armHits) to.hurt[zone] = ++to.armHits[zone] >= ARM_HITS;
   else if (zone in to.hurt) to.hurt[zone] = true;
   if (to.hp > 0) return stats(to);
-  to.dead = true; from.kills++;
-  const team = from.bot ? 'bots' : 'humans';
-  if (mode === 'team') score[team]++;
+  to.dead = true;
+  const suicide = from === to, team = from.bot ? 'bots' : 'humans';
+  if (!suicide) { from.kills++; if (mode === 'team') score[team]++; }
   stats(to); stats(from); all({ type: 'down', id: to.id, by: from.id, head: zone === 'head' }); all(match());
-  if (mode === 'team' ? score[team] >= TEAM_WIN_AT : from.kills >= WIN_AT) {
+  if (!suicide && (mode === 'team' ? score[team] >= TEAM_WIN_AT : from.kills >= WIN_AT)) {
     winner = from.id; all({ type: 'win', id: from.id, team: mode === 'team' ? team : null });
     resetTimer = setTimeout(newMatch, RESET_MS);
   } else to.timer = setTimeout(() => { if (!winner) spawn(to); }, RESPAWN_MS);
+}
+
+/** A grenade goes off at pos. Everyone in range and in the open takes damage, including the thrower. */
+function blast(from, pos) {
+  const [bx, by, bz] = pos, now = Date.now();
+  if (winner || Math.abs(bx) > 45 || Math.abs(bz) > 45 || by < -5 || by > 40) return;
+  const centre = { x: bx, y: by + .2, z: bz };
+  for (const to of everyone()) {
+    const s = to.state;
+    if (winner) break;
+    if (to.dead || !s?.in || now < to.safeUntil) continue;
+    if (mode === 'team' && to !== from && !from.bot === !to.bot) continue;    // no friendly fire (your own grenade still hurts you)
+    const dist = Math.hypot(s.x - bx, s.y + 1 - by, s.z - bz);
+    if (dist >= NADE_RADIUS) continue;
+    if (dist > 1.2 && !canSee(centre, { x: s.x, y: s.y + 1, z: s.z })) continue;
+    strike(from, to, Math.round(NADE_DAMAGE * (1 - dist / NADE_RADIUS)), 'blast');
+  }
 }
 
 wss.on('connection', (ws) => {
@@ -129,6 +158,19 @@ wss.on('connection', (ws) => {
     } else if (m.type === 'shot' && p && !p.dead && isPoint(m.from) && isPoint(m.to) && !(p.hurt.armL && p.hurt.armR) && Date.now() - p.lastShot > 80) {
       p.lastShot = Date.now(); p.safeUntil = 0;           // shooting gives up the spawn shield
       others(ws, { type: 'shot', id: p.id, from: m.from, to: m.to });
+    } else if (m.type === 'nade' && p && !p.dead && p.state?.in && isPoint(m.from) && isPoint(m.vel) && !(p.hurt.armL && p.hurt.armR)) {
+      const now = Date.now();
+      p.nades = (p.nades ?? []).filter((t) => t > now);
+      if (now - (p.lastNade ?? 0) < NADE_GAP_MS || p.nades.length >= NADE_MAX_LIVE || Math.hypot(...m.vel) > NADE_MAX_SPEED) return;
+      p.lastNade = now; p.safeUntil = 0; p.nades.push(now + NADE_LIFE_MS);   // throwing gives up the spawn shield
+      others(ws, { type: 'nade', id: p.id, from: m.from, vel: m.vel, fuse: Math.min(5, Math.max(0, Number(m.fuse) || 0)) });
+    } else if (m.type === 'boom' && p && isPoint(m.pos)) {
+      const now = Date.now();
+      p.nades = (p.nades ?? []).filter((t) => t > now);
+      if (!p.nades.length) return;                           // nothing of theirs is in the air
+      p.nades.shift();
+      others(ws, { type: 'boom', id: p.id, pos: m.pos });
+      blast(p, m.pos);
     } else if (m.type === 'hit' && p) {
       hit(p, everyone().find((q) => q.id === m.id), m.zone);
     } else if (m.type === 'mode' && p && (m.mode === 'ffa' || m.mode === 'team') && Number.isInteger(m.bots)) {
