@@ -1134,22 +1134,69 @@ function drawThumbs(dt) {
   renderer.setViewport(0, 0, innerWidth, innerHeight);
 }
 
-/* ---------- Sound: tiny synth, no audio files ---------- */
-let audio = null, muted = false;
+/* ---------- Sound ----------
+   Sounds come from the files listed in sounds/manifest.json (see sounds/README.md). Anything missing, or any
+   page opened without a server, falls back to a tiny built-in synth, so the game is never silent. */
+let audio = null, muted = false, samples = {}, samplesStarted = false, voices = 0;
+const MAX_VOICES = 24;
+function audioContext() {
+  audio ??= new AudioContext();
+  if (audio.state === 'suspended') audio.resume().catch(() => {});
+  return audio;
+}
+/** Fetch and decode every sound in the manifest. A file that fails to load is skipped; the rest still work. */
+async function loadSounds() {
+  if (samplesStarted || !location.protocol.startsWith('http')) return;
+  samplesStarted = true;
+  try {
+    const ctx = audioContext(), res = await fetch('sounds/manifest.json');
+    if (!res.ok) return;
+    const manifest = await res.json(), loaded = {};
+    await Promise.all(Object.entries(manifest).map(async ([name, def]) => {
+      const files = (Array.isArray(def?.files) ? def.files : []).filter(f => /^\w[\w.-]*$/.test(f));   // plain file names only
+      const bufs = (await Promise.all(files.map(f => fetch('sounds/' + f)
+        .then(r => r.ok ? r.arrayBuffer() : Promise.reject(new Error(f)))
+        .then(data => ctx.decodeAudioData(data))
+        .catch(() => { console.warn('Could not load sound', f); return null; })))).filter(Boolean);
+      if (bufs.length) loaded[name] = { bufs, volume: Number.isFinite(def.volume) ? def.volume : 1, pitch: Number.isFinite(def.pitch) ? def.pitch : 0 };
+    }));
+    samples = loaded;
+    console.info(`Loaded ${Object.keys(loaded).length} sounds from sounds/`);
+  } catch { /* no manifest or no audio: keep using the synth */ }
+}
+// Browsers only allow audio after a click or key press, so start loading then.
+for (const type of ['pointerdown', 'keydown']) addEventListener(type, () => { try { loadSounds(); } catch { /* ignore */ } }, { once: true });
+
+/** Play a recorded sound: a random one of its files, with a little random pitch so repeats don't sound identical. */
+function playSample(ctx, { bufs, volume, pitch }) {
+  if (voices >= MAX_VOICES) return;
+  const src = ctx.createBufferSource(), gain = ctx.createGain();
+  src.buffer = bufs[Math.floor(Math.random() * bufs.length)];
+  src.playbackRate.value = 1 + (Math.random() * 2 - 1) * pitch;
+  gain.gain.value = volume;
+  src.connect(gain).connect(ctx.destination);
+  voices++; src.onended = () => { voices--; };
+  src.start();
+}
+/** The built-in synth. wave, start Hz, end Hz, seconds, volume. */
+function playSynth(ctx, name) {
+  const recipe = {
+    shoot: ['square', 880, 190, .1, .035], hit: ['triangle', 1300, 900, .07, .12], boom: ['sawtooth', 320, 40, .35, .11],
+    jump: ['sine', 260, 520, .13, .09], pad: ['sine', 220, 1250, .45, .14], heal: ['sine', 520, 780, .12, .06], land: ['triangle', 150, 60, .1, .12], click: ['sine', 620, 880, .07, .07], tick: ['square', 1500, 1400, .04, .03], toss: ['sine', 300, 140, .18, .09]
+  }[name];
+  if (!recipe) return;
+  const [type, f0, f1, len, vol] = recipe;
+  const t = ctx.currentTime, o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + len);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.0001, t + len);
+  o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + len);
+}
 function sfx(name) {
   if (muted) return;
   try {
-    audio ??= new AudioContext();
-    if (audio.state === 'suspended') audio.resume().catch(() => {});
-    // wave, start Hz, end Hz, seconds, volume
-    const [type, f0, f1, len, vol] = {
-      shoot: ['square', 880, 190, .1, .035], hit: ['triangle', 1300, 900, .07, .12], boom: ['sawtooth', 320, 40, .35, .11],
-      jump: ['sine', 260, 520, .13, .09], pad: ['sine', 220, 1250, .45, .14], heal: ['sine', 520, 780, .12, .06], land: ['triangle', 150, 60, .1, .12], click: ['sine', 620, 880, .07, .07], tick: ['square', 1500, 1400, .04, .03], toss: ['sine', 300, 140, .18, .09]
-    }[name];
-    const t = audio.currentTime, o = audio.createOscillator(), g = audio.createGain();
-    o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + len);
-    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.0001, t + len);
-    o.connect(g).connect(audio.destination); o.start(t); o.stop(t + len);
+    const ctx = audioContext();
+    loadSounds();                                   // does nothing after the first call
+    if (samples[name]) playSample(ctx, samples[name]); else playSynth(ctx, name);
   } catch { /* no audio available: play silently */ }
 }
 

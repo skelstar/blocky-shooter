@@ -6,6 +6,8 @@ import { makeBot, placeBot, thinkBot, canSee } from './bots.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const GAME = new URL('../index.html', import.meta.url);
+const SOUNDS = new URL('../sounds/', import.meta.url);      // sound files and manifest.json; see sounds/README.md
+const SOUND_TYPES = { '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.mp3': 'audio/mpeg', '.json': 'application/json' };
 const MAX_PLAYERS = 12;
 // Match rules. The server owns health and score so every browser agrees.
 const WIN_AT = 5, RESPAWN_MS = 3000, SHIELD_MS = 2000, RESET_MS = 6000;
@@ -28,6 +30,16 @@ const NADE_RADIUS = 6, NADE_DAMAGE = 120, NADE_GAP_MS = 900, NADE_LIFE_MS = 5000
 const http = createServer(async (req, res) => {
   const path = req.url.split('?')[0];
   if (path === '/healthz') return res.end('ok');
+  if (path.startsWith('/sounds/')) {
+    // One plain file name from the sounds folder (no slashes, no leading dot), and only sound or manifest types
+    const file = path.slice('/sounds/'.length), type = SOUND_TYPES[file.slice(file.lastIndexOf('.'))];
+    if (!type || !/^\w[\w.-]*$/.test(file)) { res.writeHead(404); return res.end('Not found'); }
+    try {
+      const data = await readFile(new URL(file, SOUNDS));
+      res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache' });
+      return res.end(data);
+    } catch { res.writeHead(404); return res.end('Not found'); }
+  }
   if (path !== '/' && path !== '/index.html') { res.writeHead(404); return res.end('Not found'); }
   try {
     const page = await readFile(GAME);
