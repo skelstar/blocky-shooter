@@ -41,6 +41,10 @@ The setting is shared: changing it changes it for everyone and starts a new matc
 Bots stay on the ground floor. They need the server, so there are none if you open `index.html` directly.
 The rules are at the top of `server/server.js`.
 
+## Sounds
+Sounds are files in `sounds/`, listed in `sounds/manifest.json`. They are placeholders for now; see `sounds/README.md` for how to swap in real ones and what each name is for.
+Anything missing falls back to the built-in synth.
+
 ## Docker
     docker build -t blocky-shooter .
     docker run -p 3000:3000 blocky-shooter
