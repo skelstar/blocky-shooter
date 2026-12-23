@@ -21,18 +21,24 @@ Short mono clips (under a second or two for most of these) work best. Sounds are
 ## What plays when
 | Name | Plays when |
 |---|---|
-| `shoot` | You fire your blaster |
+| `shoot` | Anyone fires their blaster |
 | `hit` | You take a hit, or you hit a drone without destroying it |
-| `boom` | A grenade goes off, a drone is destroyed, or someone is knocked out |
+| `boom` | A grenade goes off, a drone is destroyed, or anyone is knocked out |
 | `jump` | You jump or drop into the arena |
 | `pad` | A jump pad launches you, or your arms grow back |
 | `heal` | Healing at a heal box, or picking up a grenade at a supply box |
 | `land` | You land, a grenade bounces hard, or you touch down after dropping in |
 | `click` | A button in the Locker |
 | `tick` | The beeping of a grenade you are holding |
-| `toss` | You throw a grenade |
+| `toss` | Anyone throws a grenade |
 
 You can add new names to the manifest, but nothing plays them until the code calls `sfx('name')`.
+
+## Distance
+Sounds from other players and bots (their shots, grenade throws, blasts and knock-outs) get quieter the further they are from the camera:
+full volume within 4 units, fading to silence at the sound's *reach*. Your own sounds are always full volume.
+Reaches are in `SOUND_REACH` near the top of the sound code in `index.html`: `boom` 90, `shoot` 55, `toss` 30, anything else 50.
+The arena is about 68 units across, so a grenade going off on the far side is faint and a blaster across the map is barely heard.
 
 ## Licences
 Keep a note of where each real sound came from and its licence (CC0 needs no credit; CC-BY does) in `CREDITS.md` here.
