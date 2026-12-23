@@ -1,75 +1,82 @@
 {
   "shoot": {
     "files": [
-      "shoot_1.wav",
-      "shoot_2.wav",
-      "shoot_3.wav"
+      "shoot_1.ogg",
+      "shoot_2.ogg"
     ],
-    "volume": 1,
+    "volume": 0.35,
     "pitch": 0.04
   },
   "hit": {
     "files": [
-      "hit_1.wav",
-      "hit_2.wav"
+      "hit_1.ogg",
+      "hit_2.ogg",
+      "hit_3.ogg"
     ],
-    "volume": 1,
+    "volume": 0.66,
     "pitch": 0.05
+  },
+  "pad": {
+    "files": [
+      "pad_1.ogg",
+      "pad_2.ogg",
+      "pad_3.ogg"
+    ],
+    "volume": 0.15,
+    "pitch": 0.03
+  },
+  "heal": {
+    "files": [
+      "heal_1.ogg",
+      "heal_2.ogg"
+    ],
+    "volume": 0.11,
+    "pitch": 0.03
+  },
+  "click": {
+    "files": [
+      "click_1.ogg",
+      "click_2.ogg"
+    ],
+    "volume": 0.14,
+    "pitch": 0.03
+  },
+  "tick": {
+    "files": [
+      "tick.ogg"
+    ],
+    "volume": 0.14,
+    "pitch": 0
   },
   "boom": {
     "files": [
-      "boom.wav"
+      "boom_1.wav",
+      "boom_2.wav",
+      "boom_3.wav"
     ],
-    "volume": 1,
-    "pitch": 0
+    "volume": 0.74,
+    "pitch": 0.03
+  },
+  "land": {
+    "files": [
+      "land_1.wav",
+      "land_2.wav"
+    ],
+    "volume": 0.32,
+    "pitch": 0.06
   },
   "jump": {
     "files": [
       "jump.wav"
     ],
-    "volume": 1,
+    "volume": 0.26,
     "pitch": 0.04
-  },
-  "pad": {
-    "files": [
-      "pad.wav"
-    ],
-    "volume": 1,
-    "pitch": 0
-  },
-  "heal": {
-    "files": [
-      "heal.wav"
-    ],
-    "volume": 1,
-    "pitch": 0
-  },
-  "land": {
-    "files": [
-      "land.wav"
-    ],
-    "volume": 1,
-    "pitch": 0.06
-  },
-  "click": {
-    "files": [
-      "click.wav"
-    ],
-    "volume": 1,
-    "pitch": 0
-  },
-  "tick": {
-    "files": [
-      "tick.wav"
-    ],
-    "volume": 1,
-    "pitch": 0
   },
   "toss": {
     "files": [
       "toss.wav"
     ],
-    "volume": 1,
-    "pitch": 0
+    "volume": 0.18,
+    "pitch": 0.04
   }
 }
