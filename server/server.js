@@ -13,6 +13,10 @@ const WIN_AT = 5, RESPAWN_MS = 3000, SHIELD_MS = 2000, RESET_MS = 6000;
 const DAMAGE = { head: 100, torso: 10, armL: 5, armR: 5, legL: 5, legR: 5 };
 const ARM_HITS = 2;                     // hits before an arm comes off
 const TEAM_WIN_AT = 10, MAX_BOTS = 6, TICK_MS = 66;
+// Heal boxes: stand within HEAL_RANGE of one to gain HEAL_AMOUNT health every HEAL_MS.
+// Reaching full health grows back lost arms. KEEP IN STEP with HEAL_BOXES in index.html and ARENA in bots.js.
+const HEAL_BOXES = [[0, 31], [31, -2], [-31, 2], [-6, -17], [17, -31]];
+const HEAL_RANGE = 2.4, HEAL_AMOUNT = 3, HEAL_MS = 500;
 
 const http = createServer(async (req, res) => {
   const path = req.url.split('?')[0];
@@ -167,6 +171,19 @@ setInterval(() => {
     if (shot.target) hit(bot, shot.target, shot.zone);
   }
 }, TICK_MS);
+
+// Heal boxes
+setInterval(() => {
+  if (winner) return;
+  for (const p of everyone()) {
+    const s = p.state;
+    if (p.dead || !s?.in || p.hp >= 100 && !p.hurt.armL && !p.hurt.armR) continue;
+    if (!HEAL_BOXES.some(([x, z]) => Math.hypot(s.x - x, s.z - z) < HEAL_RANGE && s.y > -.5 && s.y < 2.5)) continue;
+    p.hp = Math.min(100, p.hp + HEAL_AMOUNT);
+    if (p.hp >= 100) heal(p);                               // fully healed: arms and everything else come back
+    stats(p);
+  }
+}, HEAL_MS);
 
 process.on('SIGTERM', () => process.exit(0));
 http.listen(PORT, () => console.log(`Blocky Shooter on http://localhost:${PORT}`));
