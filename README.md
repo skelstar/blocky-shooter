@@ -25,6 +25,13 @@ Where you hit matters. Injuries last until you respawn.
 
 Arm and leg hits take half as much health as body hits.
 
+## Grenades
+Hold **G** to pull the pin and release to throw. The longer you hold (up to about 1.5 seconds), the harder and further the throw.
+The fuse is 3.2 seconds and starts when you pull the pin, so holding on to the end blows it up in your hand.
+A blast hurts everyone within 6 units, most at the centre, and low cover blocks it. Close in, it takes an arm and leaves you winded. It hurts you too.
+Blowing yourself up gives nobody a kill. You can't throw with no arms, and in team mode your blasts don't hurt your team-mates.
+The server applies the damage. The numbers are at the top of `server/server.js`, and the throw speeds are in `NADE` in `index.html`.
+
 ## Bots
 In the lobby, set **Game** to **Team vs bots** and choose 1 to 6 bots. Everyone playing is on the same team, and the first side to 10 wins.
 The setting is shared: changing it changes it for everyone and starts a new match.
