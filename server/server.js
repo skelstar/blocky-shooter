@@ -17,6 +17,10 @@ const TEAM_WIN_AT = 10, MAX_BOTS = 6, TICK_MS = 66;
 // Reaching full health grows back lost arms. KEEP IN STEP with HEAL_BOXES in index.html and ARENA in bots.js.
 const HEAL_BOXES = [[0, 31], [31, -2], [-31, 2], [-6, -17], [17, -31]];
 const HEAL_RANGE = 2.4, HEAL_AMOUNT = 3, HEAL_MS = 500;
+// Grenades: everyone starts each life with MAX_NADES. Standing within SUPPLY_RANGE of a supply box
+// gives one back every SUPPLY_MS (three in about five seconds). KEEP IN STEP with SUPPLY_BOXES in index.html and ARENA in bots.js.
+const MAX_NADES = 3, SUPPLY_RANGE = 2.4, SUPPLY_MS = 1667;
+const SUPPLY_BOXES = [[9, 0], [-9, 0], [0, 16], [0, -16]];
 // Grenades: damage is NADE_DAMAGE at the centre, falling to nothing at NADE_RADIUS, and cover blocks it.
 // KEEP NADE_RADIUS IN STEP with NADE.radius in index.html.
 const NADE_RADIUS = 6, NADE_DAMAGE = 120, NADE_GAP_MS = 900, NADE_LIFE_MS = 5000, NADE_MAX_LIVE = 3, NADE_MAX_SPEED = 40;
@@ -45,8 +49,8 @@ const others = (from, msg) => { for (const ws of players.keys()) if (ws !== from
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const all = (msg) => others(null, msg);
 const isPoint = (v) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
-const view = ({ id, name, look, state, hp, kills, dead, hurt, bot }) => ({ id, name, look, state, hp, kills, dead, hurt, bot });
-const stats = (p) => all({ type: 'stats', id: p.id, hp: p.hp, kills: p.kills, dead: p.dead, hurt: p.hurt });
+const view = ({ id, name, look, state, hp, kills, dead, hurt, bot, grenades }) => ({ id, name, look, state, hp, kills, dead, hurt, bot, grenades });
+const stats = (p) => all({ type: 'stats', id: p.id, hp: p.hp, kills: p.kills, dead: p.dead, hurt: p.hurt, grenades: p.grenades });
 
 /** Full health and no injuries. */
 function heal(p) {
@@ -58,7 +62,7 @@ const match = () => ({ type: 'mode', mode, bots: botCount, score, winAt: mode ==
 
 function spawn(p) {
   clearTimeout(p.timer);
-  heal(p); p.dead = false; p.safeUntil = Date.now() + SHIELD_MS;
+  heal(p); p.dead = false; p.safeUntil = Date.now() + SHIELD_MS; p.grenades = MAX_NADES;
   if (p.bot) { placeBot(p, humans()); all({ type: 'state', id: p.id, state: p.state }); }
   stats(p); all({ type: 'spawn', id: p.id });
 }
@@ -142,7 +146,7 @@ wss.on('connection', (ws) => {
       const name = String(m.name ?? '').replace(/[\p{C}]/gu, '').trim().slice(0, 16) || 'Player';
       if (!p) {
         if (players.size >= MAX_PLAYERS) { send(ws, { type: 'full' }); return ws.close(); }
-        p = { id: nextId++, name, look: m.look, state: null, kills: 0, dead: false, safeUntil: 0, lastHit: 0, lastShot: 0 };
+        p = { id: nextId++, name, look: m.look, state: null, kills: 0, dead: false, safeUntil: 0, lastHit: 0, lastShot: 0, grenades: MAX_NADES };
         heal(p);
         send(ws, { type: 'welcome', id: p.id, players: everyone().map(view) });
         send(ws, match());
@@ -161,7 +165,8 @@ wss.on('connection', (ws) => {
     } else if (m.type === 'nade' && p && !p.dead && p.state?.in && isPoint(m.from) && isPoint(m.vel) && !(p.hurt.armL && p.hurt.armR)) {
       const now = Date.now();
       p.nades = (p.nades ?? []).filter((t) => t > now);
-      if (now - (p.lastNade ?? 0) < NADE_GAP_MS || p.nades.length >= NADE_MAX_LIVE || Math.hypot(...m.vel) > NADE_MAX_SPEED) return;
+      if (!(p.grenades > 0) || now - (p.lastNade ?? 0) < NADE_GAP_MS || p.nades.length >= NADE_MAX_LIVE || Math.hypot(...m.vel) > NADE_MAX_SPEED) return;
+      p.grenades--; stats(p);
       p.lastNade = now; p.safeUntil = 0; p.nades.push(now + NADE_LIFE_MS);   // throwing gives up the spawn shield
       others(ws, { type: 'nade', id: p.id, from: m.from, vel: m.vel, fuse: Math.min(5, Math.max(0, Number(m.fuse) || 0)) });
     } else if (m.type === 'boom' && p && isPoint(m.pos)) {
@@ -226,6 +231,20 @@ setInterval(() => {
     stats(p);
   }
 }, HEAL_MS);
+
+// Supply boxes
+setInterval(() => {
+  if (winner) return;
+  const now = Date.now();
+  for (const p of humans()) {
+    const s = p.state;
+    const near = !p.dead && s?.in && p.grenades < MAX_NADES &&
+      SUPPLY_BOXES.some(([x, z]) => Math.hypot(s.x - x, s.z - z) < SUPPLY_RANGE && s.y > -.5 && s.y < 2.5);
+    if (!near) { p.nextSupply = 0; continue; }               // the clock restarts whenever you step away
+    if (!p.nextSupply) p.nextSupply = now + SUPPLY_MS;
+    else if (now >= p.nextSupply) { p.grenades++; p.nextSupply = now + SUPPLY_MS; stats(p); }
+  }
+}, 100);
 
 process.on('SIGTERM', () => process.exit(0));
 http.listen(PORT, () => console.log(`Blocky Shooter on http://localhost:${PORT}`));

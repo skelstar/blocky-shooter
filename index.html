@@ -100,6 +100,10 @@ kbd{font:700 13px/1 Rubik,sans-serif;background:var(--tile);border-radius:6px;pa
 #health b{position:absolute;inset:0;text-align:center;font-size:13px;line-height:18px;color:#fff}
 #nade{position:absolute;bottom:84px;left:50%;transform:translateX(-50%);width:min(220px,36vw);height:14px;background:var(--ink);border-radius:9px;overflow:hidden;border:3px solid var(--panel)}
 #nade[hidden]{display:none}
+#ammo{position:absolute;bottom:108px;left:50%;transform:translateX(-50%);display:flex;gap:7px}
+#ammo[hidden]{display:none}
+#ammo i{width:16px;height:16px;border-radius:50%;background:#4b6b3f;border:3px solid var(--panel);box-shadow:0 0 0 2px var(--ink)}
+#ammo i.gone{background:var(--ink);border-color:#fbf9ff66}
 #nade i{display:block;height:100%;width:0;background:#ffc531}
 #nade b{position:absolute;top:0;bottom:0;width:3px;background:#fff;opacity:.85}
 #injuries{position:absolute;bottom:52px;left:0;right:0;text-align:center;font-weight:700;color:#fff;-webkit-text-stroke:4px var(--ink);paint-order:stroke fill}
@@ -181,6 +185,7 @@ input[type=range]{accent-color:var(--coral);width:100%;height:28px}
   <div id="match" hidden><small id="goal">First to 5</small><ol id="board"></ol></div>
   <div id="banner" role="status"></div>
   <div id="health" hidden><i id="hpfill"></i><b id="hpnum">100</b></div>
+  <div id="ammo" hidden></div>
   <div id="nade" hidden><i></i><b></b></div>
   <div id="injuries" role="status"></div>
   <div id="hurt"></div>
@@ -526,6 +531,22 @@ const healBoxes = HEAL_BOXES.map(([x, z]) => {
     new THREE.MeshBasicMaterial({ color: '#4dff9a', transparent: true, opacity: .35, depthWrite: false, side: THREE.DoubleSide }));
   ring.rotation.x = -PI / 2; ring.position.set(x, .03, z); scene.add(ring);
   const orb = add(scene, ico(.2), healGreen, x, 1.7, z); orb.castShadow = false;
+  solidBox(x, z, 1.4, 1.4, 0, 1.1);
+  return { x, z, orb, ring };
+});
+// Supply boxes, near the middle: stand beside one to get grenades back (three in about five seconds).
+// KEEP IN STEP with SUPPLY_BOXES in server/server.js (and ARENA in server/bots.js).
+const SUPPLY_BOXES = [[9, 0], [-9, 0], [0, 16], [0, -16]];
+const SUPPLY_RANGE = 2.4;
+const supplyAmber = glow('#ffb400', .9), supplyGreen = flat('#4b6b3f');
+const supplyBoxes = SUPPLY_BOXES.map(([x, z]) => {
+  add(scene, chamferBox(1.4, 1.1, 1.4, .12), mats.dark, x, .55, z);
+  add(scene, cached('sb1', () => new THREE.BoxGeometry(1.46, .12, 1.46)), supplyAmber, x, .78, z).castShadow = false;    // amber band round the crate
+  for (const k of [-1, 0, 1]) add(scene, ico(.17, 1), supplyGreen, x + k * .36, 1.22, z + (k ? 0 : .1));                // three grenades on the lid
+  const ring = new THREE.Mesh(new THREE.RingGeometry(SUPPLY_RANGE - .12, SUPPLY_RANGE, 40),
+    new THREE.MeshBasicMaterial({ color: '#ffb400', transparent: true, opacity: .35, depthWrite: false, side: THREE.DoubleSide }));
+  ring.rotation.x = -PI / 2; ring.position.set(x, .03, z); scene.add(ring);
+  const orb = add(scene, ico(.2), supplyAmber, x, 1.9, z); orb.castShadow = false;
   solidBox(x, z, 1.4, 1.4, 0, 1.1);
   return { x, z, orb, ring };
 });
@@ -1671,9 +1692,14 @@ function nadeHand() {
   if (wall < len) _b.copy(_a).addScaledVector(_d, Math.max(0, wall - .05));
   return _b;
 }
+/** Launch speed and angle. Looking up throws higher and harder, like a real overarm throw; looking down is a gentle lob. */
+function nadeLaunch(pitch, power) {
+  const lift = pitch > 0 ? .25 * Math.min(pitch, .8) : .3 * Math.max(pitch, -.5);     // up to +20% speed looking up, -15% looking down
+  return { speed: lerp(NADE.slow, NADE.fast, clamp(power, 0, 1)) * (1 + lift), elev: clamp(pitch + .2, -.6, .85) };
+}
 function throwNade() {
-  const speed = lerp(NADE.slow, NADE.fast, clamp(nade.held / NADE.charge, 0, 1));
-  const from = nadeHand().clone(), vel = camDir.clone().setY(camDir.y + .22).normalize().multiplyScalar(speed);
+  const { speed, elev } = nadeLaunch(aim.pitch, nade.held / NADE.charge), flat = Math.hypot(camDir.x, camDir.z) || 1;
+  const from = nadeHand().clone(), vel = V(camDir.x / flat * Math.cos(elev), Math.sin(elev), camDir.z / flat * Math.cos(elev)).multiplyScalar(speed);
   const fuse = Math.max(0, NADE.fuse - nade.held);
   net.nade(from, vel, fuse); spawnNade(from, vel, fuse, true, net.me.id); sfx('toss');
 }
@@ -1687,7 +1713,11 @@ function updateGrenades(dt) {
   const w = net.me.hurt, armless = w.armL && w.armR, canThrow = state === 'play' && !net.dead && !armless;
   if (!canThrow) nade.lock = keys.has('KeyG');            // a key held through a drop-in or death doesn't count
   else if (!keys.has('KeyG')) nade.lock = false;
-  if (canThrow && !nade.charging && !nade.lock && nade.cool <= 0 && keys.has('KeyG')) { nade.charging = true; nade.held = 0; nade.beep = 0; }
+  const hasNade = !net.online || net.me.grenades > 0;      // solo play has no supply limit
+  if (canThrow && !nade.charging && !nade.lock && nade.cool <= 0 && keys.has('KeyG')) {
+    if (hasNade) { nade.charging = true; nade.held = 0; nade.beep = 0; }
+    else { nade.lock = true; net.say('Out of grenades: find a supply box', 1.8); }
+  }
   if (nade.charging) {
     if (!canThrow) nade.charging = false;                  // paused, died or lost both arms: put the pin back
     else {
@@ -1771,6 +1801,10 @@ function frame(now) {
       b.orb.position.y = 1.7 + Math.sin(time * 2 + b.x) * .12; b.orb.rotation.y = time * 1.5;
       b.ring.material.opacity = .25 + Math.sin(time * 3 + b.z) * .1;
     }
+    for (const b of supplyBoxes) {
+      b.orb.position.y = 1.9 + Math.sin(time * 2 + b.x) * .12; b.orb.rotation.y = time * 1.5;
+      b.ring.material.opacity = .25 + Math.sin(time * 3 + b.z) * .1;
+    }
     clouds.rotation.y += dt * .004;
   }
   // Sky follows the camera; the shadow area follows the hero, snapped to stop shimmering
@@ -1784,7 +1818,7 @@ function frame(now) {
    Only when the page comes from the game server; opened as a file it plays solo. */
 const net = (() => {
   const peers = new Map();              // id -> {id, name, state, body, tag, hp, kills, dead}
-  const me = { id: 0, hp: 100, kills: 0, dead: false, shield: 0, hurt: HEALTHY };
+  const me = { id: 0, hp: 100, kills: 0, dead: false, shield: 0, hurt: HEALTHY, grenades: 3 };
   const loose = [];                     // arms that have come off, tumbling to the ground
   let game = { mode: 'ffa', score: { humans: 0, bots: 0 }, winAt: 5 };
   const friend = (p) => game.mode === 'team' && !p.bot;
@@ -1817,6 +1851,11 @@ const net = (() => {
       ...[...peers.values()].map(p => el('li', { textContent: p.bot ? p.name : `${p.name}${p.state?.in ? ' · in the arena' : ' · in the locker'}` })));
   }
   function say(text, seconds = 2.5) { $('banner').textContent = text; banner = seconds; }
+  /** Three dots for three grenades; only shown when playing on a server, since solo play is unlimited. */
+  function showAmmo() {
+    const box = $('ammo'); box.hidden = !online;
+    box.replaceChildren(...[0, 1, 2].map(k => el('i', { className: k < me.grenades ? '' : 'gone' })));
+  }
   const nameOf = (id) => id === me.id ? 'You' : peers.get(id)?.name ?? 'Someone';
   function scoreboard() {
     const rows = game.mode === 'team'
@@ -1889,13 +1928,17 @@ const net = (() => {
       else { arm.rotation.x += spin.x * dt; arm.rotation.y += spin.y * dt; arm.rotation.z += spin.z * dt; }
     }
   }
-  function setStats({ id, hp, kills, dead, hurt }) {
+  function setStats({ id, hp, kills, dead, hurt, grenades }) {
     const p = id === me.id ? me : peers.get(id); if (!p) return;
     if (p === me && hp < me.hp) { shake = 1.2; sfx('hit'); $('hurt').classList.remove('on'); void $('hurt').offsetWidth; $('hurt').classList.add('on'); }
     const healing = hp > p.hp && !p.dead && !dead;                            // healing at a box (not a respawn)
     if (healing && (p !== me || state === 'play')) {
       if (p === me) sfx('heal');
       burst(p === me ? player.pos : p.body.root.position, '#4dff9a', 4, 2);
+    }
+    if (p === me && Number.isFinite(grenades)) {
+      if (grenades > me.grenades && !dead) sfx('heal');                         // picked one up at a supply box
+      me.grenades = clamp(grenades, 0, 3); showAmmo();
     }
     p.hp = num(hp, 0, 100); p.kills = num(kills, 0, 99); p.dead = !!dead;
     setHurt(p, hurt, healing);
@@ -1934,10 +1977,10 @@ const net = (() => {
     const remote = window.BLOCKY_CONFIG?.server?.trim();
     ws = new WebSocket(remote ? `${/^(localhost|127\.|192\.168\.)/.test(remote) ? 'ws' : 'wss'}://${remote}/ws`
                               : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
-    ws.onopen = () => { online = true; post({ type: 'hello', name: myName(), look }); refresh(); };
+    ws.onopen = () => { online = true; post({ type: 'hello', name: myName(), look }); refresh(); showAmmo(); };
     ws.onmessage = (e) => {
       let m; try { m = JSON.parse(e.data); } catch { return; }
-      if (m.type === 'welcome') { me.id = m.id; Object.assign(me, { hp: 100, kills: 0, dead: false }); setHurt(me, HEALTHY); m.players.forEach(upsert); scoreboard(); }
+      if (m.type === 'welcome') { me.id = m.id; Object.assign(me, { hp: 100, kills: 0, dead: false, grenades: 3 }); showAmmo(); setHurt(me, HEALTHY); m.players.forEach(upsert); scoreboard(); }
       else if (m.type === 'player') upsert(m);
       else if (m.type === 'state') { const p = peers.get(m.id); if (p) setPeerState(p, m.state); }
       else if (m.type === 'left') { remove(m.id); refresh(); scoreboard(); }
@@ -1962,7 +2005,7 @@ const net = (() => {
       } else if (m.type === 'win') say(m.team ? (m.team === 'humans' ? 'Your team wins!' : 'The bots win!') : m.id === me.id ? 'You win!' : `${nameOf(m.id)} wins!`, 6);
       else if (m.type === 'reset') say(`New match: first to ${game.winAt}`);
     };
-    ws.onclose = () => { online = false; [...peers.keys()].forEach(remove); Object.assign(me, { hp: 100, kills: 0, dead: false }); setHurt(me, HEALTHY); refresh(); scoreboard(); setTimeout(connect, 3000); };
+    ws.onclose = () => { online = false; [...peers.keys()].forEach(remove); Object.assign(me, { hp: 100, kills: 0, dead: false, grenades: 3 }); showAmmo(); setHurt(me, HEALTHY); refresh(); scoreboard(); setTimeout(connect, 3000); };
   }
   function update(dt) {
     sendWait -= dt;
@@ -1989,7 +2032,8 @@ const net = (() => {
   if (location.protocol.startsWith('http')) connect(); else $('lobby').hidden = true;
   const hittable = (p) => !!p.state?.in && !p.dead && peers.get(p.id) === p;
   return {
-    hello, update, peers, me, hittable,
+    hello, update, peers, me, hittable, say,
+    get online() { return online; },
     get dead() { return me.dead; },
     targets: () => [...peers.values()].filter(p => hittable(p) && !friend(p)),   // bolts pass through team-mates
     shot: (from, to) => post({ type: 'shot', from: from.toArray(), to: to.toArray() }),
