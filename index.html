@@ -35,6 +35,8 @@ body:not([data-state=locker]) #locker{transform:translateX(calc(100% + 32px));op
 #lobby[hidden]{display:none}
 #pname{font:inherit;padding:4px 8px;border:2px solid var(--line);border-radius:8px;width:150px;color:var(--ink)}
 #netstatus{color:var(--soft)}
+#gamemode{display:flex;flex-wrap:wrap;gap:4px 14px}
+#gamemode select{font:inherit;color:var(--ink);padding:3px 6px;border:2px solid var(--line);border-radius:8px}
 #who{display:flex;flex-wrap:wrap;gap:4px;list-style:none;margin:0;padding:0;max-height:56px;overflow-y:auto}
 #who li{background:var(--tile);border-radius:8px;padding:2px 8px}
 #locker header{padding:20px 22px 12px}
@@ -147,6 +149,10 @@ input[type=range]{accent-color:var(--coral);width:100%;height:28px}
   <header><h1>Character Locker</h1><p>Drag to spin your trooper.</p></header>
   <section id="lobby" aria-label="Lobby">
     <label>Your name <input id="pname" maxlength="16" autocomplete="off" spellcheck="false"></label>
+    <div id="gamemode" hidden>
+      <label>Game <select id="mode"><option value="ffa">Free-for-all</option><option value="team">Team vs bots</option></select></label>
+      <label>Bots <select id="botcount"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select></label>
+    </div>
     <span id="netstatus" role="status"></span>
     <ul id="who"></ul>
   </section>
@@ -168,7 +174,7 @@ input[type=range]{accent-color:var(--coral);width:100%;height:28px}
     <div><b id="sAcc">0%</b><small>Accuracy</small></div>
   </div>
   <button id="toLocker">Locker <kbd>C</kbd></button>
-  <div id="match" hidden><small>First to 5</small><ol id="board"></ol></div>
+  <div id="match" hidden><small id="goal">First to 5</small><ol id="board"></ol></div>
   <div id="banner" role="status"></div>
   <div id="health" hidden><i id="hpfill"></i><b id="hpnum">100</b></div>
   <div id="injuries" role="status"></div>
@@ -1613,6 +1619,16 @@ const net = (() => {
   const peers = new Map();              // id -> {id, name, state, body, tag, hp, kills, dead}
   const me = { id: 0, hp: 100, kills: 0, dead: false, shield: 0, hurt: HEALTHY };
   const loose = [];                     // arms that have come off, tumbling to the ground
+  let game = { mode: 'ffa', score: { humans: 0, bots: 0 }, winAt: 5 };
+  const friend = (p) => game.mode === 'team' && !p.bot;
+  const modeInput = $('mode'), botInput = $('botcount');
+  modeInput.onchange = botInput.onchange = () => post({ type: 'mode', mode: modeInput.value, bots: +botInput.value });
+  function setGame(m) {
+    game = { mode: m.mode, score: m.score, winAt: m.winAt };
+    modeInput.value = m.mode; botInput.value = m.bots; botInput.disabled = m.mode !== 'team';
+    $('goal').textContent = `First to ${m.winAt}`;
+    refresh(); scoreboard();
+  }
   const ghosts = new Map();             // bolt materials for other players' blaster colors
   // Start points around the arena; you reappear at the one farthest from everyone else
   const SPAWNS = [[0, 0, 24], [-20, 0, 10], [20, 0, 10], [0, 0, -14], [-17, 0, -14], [17, 0, -6], [-8, 0, 24]];
@@ -1629,13 +1645,16 @@ const net = (() => {
 
   function refresh() {
     status.textContent = !online ? 'Offline: playing solo' : peers.size ? 'In the lobby' : 'Waiting for friends to join';
+    $('gamemode').hidden = !online;
     list.replaceChildren(...(online ? [el('li', { textContent: `${myName()} (you)` })] : []),
-      ...[...peers.values()].map(p => el('li', { textContent: `${p.name}${p.state?.in ? ' · in the arena' : ' · in the locker'}` })));
+      ...[...peers.values()].map(p => el('li', { textContent: p.bot ? p.name : `${p.name}${p.state?.in ? ' · in the arena' : ' · in the locker'}` })));
   }
   function say(text, seconds = 2.5) { $('banner').textContent = text; banner = seconds; }
   const nameOf = (id) => id === me.id ? 'You' : peers.get(id)?.name ?? 'Someone';
   function scoreboard() {
-    const rows = [{ name: 'You', kills: me.kills }, ...peers.values()].sort((a, b) => b.kills - a.kills);
+    const rows = game.mode === 'team'
+      ? [{ name: 'Your team', kills: game.score.humans }, { name: 'Bots', kills: game.score.bots }]
+      : [{ name: 'You', kills: me.kills }, ...peers.values()].sort((a, b) => b.kills - a.kills);
     $('match').hidden = !online || !peers.size;
     $('board').replaceChildren(...rows.map(r => el('li', {}, el('span', { textContent: r.name }), el('b', { textContent: r.kills }))));
     $('health').hidden = $('match').hidden;
@@ -1661,7 +1680,8 @@ const net = (() => {
       in: !!s.in, x: num(s.x, -100, 100), y: num(s.y, -20, 100), z: num(s.z, -100, 100), yaw: num(s.yaw, -10, 10), pitch: num(s.pitch, -1.6, 1.6),
       speed: num(s.speed, 0, 20), vy: num(s.vy, -60, 60), twist: num(s.twist, -4, 4), stride: s.stride === -1 ? -1 : 1, grounded: !!s.grounded, ready: !!s.ready
     };
-    if (peer.state.in && !was) { peer.body.root.position.set(peer.state.x, peer.state.y, peer.state.z); peer.body.root.rotation.y = peer.state.yaw; }
+    const q = peer.body.root.position;   // jump, not glide, to a distant new spot
+    if (peer.state.in && (!was || Math.hypot(peer.state.x - q.x, peer.state.z - q.z) > 8)) { peer.body.root.position.set(peer.state.x, peer.state.y, peer.state.z); peer.body.root.rotation.y = peer.state.yaw; }
         if (was !== peer.state.in) refresh();
   }
   function remove(id) {
@@ -1720,9 +1740,10 @@ const net = (() => {
     b.drone = b.peer = null; b.ghost = true; b.live = true; b.g.visible = false; b.g.children[1].material = ghosts.get(color);
     p.body.recoil = 1;
   }
-  function upsert({ id, name, look: theirs, state: s, hp, kills, dead, hurt }) {
+  function upsert({ id, name, look: theirs, state: s, hp, kills, dead, hurt, bot }) {
     let p = peers.get(id);
     if (!p) { p = { id, hp: 100, kills: 0, dead: false, hurt: HEALTHY, body: new Character(), name: null, tag: null, state: null }; p.body.root.visible = false; scene.add(p.body.root); peers.set(id, p); }
+    p.bot = !!bot;
     name = String(name).slice(0, 16);
     if (p.name !== name) {
       if (p.tag) { p.body.root.remove(p.tag); p.tag.material.map.dispose(); p.tag.material.dispose(); }
@@ -1741,6 +1762,7 @@ const net = (() => {
       else if (m.type === 'state') { const p = peers.get(m.id); if (p) setPeerState(p, m.state); }
       else if (m.type === 'left') { remove(m.id); refresh(); scoreboard(); }
       else if (m.type === 'stats') setStats(m);
+      else if (m.type === 'mode') setGame(m);
       else if (m.type === 'shot') ghostShot(m);
       else if (m.type === 'spawn') { if (m.id === me.id) respawn(); }
       else if (m.type === 'down') {
@@ -1750,8 +1772,8 @@ const net = (() => {
         sfx('boom');
         const head = m.head ? 'Headshot! ' : '';
         if (m.id === me.id) say(`${head}${nameOf(m.by)} got you!`); else if (m.by === me.id) say(`${head}You got ${nameOf(m.id)}!`); else say(`${head}${nameOf(m.by)} got ${nameOf(m.id)}`);
-      } else if (m.type === 'win') say(m.id === me.id ? 'You win!' : `${nameOf(m.id)} wins!`, 6);
-      else if (m.type === 'reset') say('New match: first to 5');
+      } else if (m.type === 'win') say(m.team ? (m.team === 'humans' ? 'Your team wins!' : 'The bots win!') : m.id === me.id ? 'You win!' : `${nameOf(m.id)} wins!`, 6);
+      else if (m.type === 'reset') say(`New match: first to ${game.winAt}`);
     };
     ws.onclose = () => { online = false; [...peers.keys()].forEach(remove); Object.assign(me, { hp: 100, kills: 0, dead: false }); setHurt(me, HEALTHY); refresh(); scoreboard(); setTimeout(connect, 3000); };
   }
@@ -1782,7 +1804,7 @@ const net = (() => {
   return {
     hello, update, peers, me, hittable,
     get dead() { return me.dead; },
-    targets: () => [...peers.values()].filter(hittable),
+    targets: () => [...peers.values()].filter(p => hittable(p) && !friend(p)),   // bolts pass through team-mates
     shot: (from, to) => post({ type: 'shot', from: from.toArray(), to: to.toArray() }),
     hit: (p, zone) => post({ type: 'hit', id: p.id, zone })
   };

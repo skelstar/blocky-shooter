@@ -24,6 +24,11 @@ Where you hit matters. Injuries last until you respawn.
 | Leg | Limp: slower, weaker jump, no sprint. Worse with both legs |
 
 Arm and leg hits take half as much health as body hits.
+
+## Bots
+In the lobby, set **Game** to **Team vs bots** and choose 1 to 6 bots. Everyone playing is on the same team, and the first side to 10 wins.
+The setting is shared: changing it changes it for everyone and starts a new match.
+Bots stay on the ground floor. They need the server, so there are none if you open `index.html` directly.
 The rules are at the top of `server/server.js`.
 
 ## Docker

@@ -2,6 +2,7 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { WebSocketServer } from 'ws';
+import { makeBot, placeBot, thinkBot } from './bots.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const GAME = new URL('../index.html', import.meta.url);
@@ -11,6 +12,7 @@ const WIN_AT = 5, RESPAWN_MS = 3000, SHIELD_MS = 2000, RESET_MS = 6000;
 // Health lost per hit, by body part. A headshot is always fatal.
 const DAMAGE = { head: 100, torso: 10, armL: 5, armR: 5, legL: 5, legR: 5 };
 const ARM_HITS = 2;                     // hits before an arm comes off
+const TEAM_WIN_AT = 10, MAX_BOTS = 6, TICK_MS = 66;
 
 const http = createServer(async (req, res) => {
   const path = req.url.split('?')[0];
@@ -25,14 +27,18 @@ const http = createServer(async (req, res) => {
 
 const wss = new WebSocketServer({ server: http, path: '/ws', maxPayload: 2048 });
 const players = new Map();              // socket -> {id, name, look, state, hp, kills, dead, ...}
-let nextId = 1, winner = null;
+let nextId = 1, winner = null, resetTimer = null;
+// 'ffa' = everyone for themselves. 'team' = all the people against the bots.
+let mode = 'ffa', botCount = 3, bots = [], score = { humans: 0, bots: 0 };
+const humans = () => [...players.values()];
+const everyone = () => [...players.values(), ...bots];
 
 const send = (ws, msg) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg)); };
 const others = (from, msg) => { for (const ws of players.keys()) if (ws !== from) send(ws, msg); };
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const all = (msg) => others(null, msg);
 const isPoint = (v) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
-const view = ({ id, name, look, state, hp, kills, dead, hurt }) => ({ id, name, look, state, hp, kills, dead, hurt });
+const view = ({ id, name, look, state, hp, kills, dead, hurt, bot }) => ({ id, name, look, state, hp, kills, dead, hurt, bot });
 const stats = (p) => all({ type: 'stats', id: p.id, hp: p.hp, kills: p.kills, dead: p.dead, hurt: p.hurt });
 
 /** Full health and no injuries. */
@@ -41,19 +47,35 @@ function heal(p) {
   p.hurt = { torso: false, armL: false, armR: false, legL: false, legR: false };   // arms: true = gone
 }
 
+const match = () => ({ type: 'mode', mode, bots: botCount, score, winAt: mode === 'team' ? TEAM_WIN_AT : WIN_AT });
+
 function spawn(p) {
   clearTimeout(p.timer);
   heal(p); p.dead = false; p.safeUntil = Date.now() + SHIELD_MS;
+  if (p.bot) { placeBot(p, humans()); all({ type: 'state', id: p.id, state: p.state }); }
   stats(p); all({ type: 'spawn', id: p.id });
 }
 function newMatch() {
-  winner = null;
-  for (const p of players.values()) { p.kills = 0; spawn(p); }
-  all({ type: 'reset' });
+  clearTimeout(resetTimer);
+  winner = null; score = { humans: 0, bots: 0 };
+  for (const p of everyone()) { p.kills = 0; spawn(p); }
+  all(match()); all({ type: 'reset' });
+}
+function setMode(next, count) {
+  mode = next; botCount = count;
+  const wanted = mode === 'team' ? botCount : 0;
+  while (bots.length > wanted) { const p = bots.pop(); clearTimeout(p.timer); all({ type: 'left', id: p.id }); }
+  while (bots.length < wanted) {
+    const p = makeBot(nextId++, bots.length);
+    heal(p); placeBot(p, humans()); bots.push(p);
+    all({ type: 'player', ...view(p) });
+  }
+  newMatch();
 }
 function hit(from, to, zone) {
   const now = Date.now();
   if (winner || !to || to === from || from.dead || to.dead || !from.state?.in || !to.state?.in) return;
+  if (mode === 'team' && !from.bot === !to.bot) return;    // no friendly fire
   if (now < to.safeUntil || now - from.lastHit < 60) return;
   if (!Object.hasOwn(DAMAGE, zone)) zone = 'torso';
   if (to.hurt[zone] && zone.startsWith('arm')) return;     // that arm is already gone
@@ -63,10 +85,12 @@ function hit(from, to, zone) {
   else if (zone in to.hurt) to.hurt[zone] = true;
   if (to.hp > 0) return stats(to);
   to.dead = true; from.kills++;
-  stats(to); stats(from); all({ type: 'down', id: to.id, by: from.id, head: zone === 'head' });
-  if (from.kills >= WIN_AT) {
-    winner = from.id; all({ type: 'win', id: from.id });
-    setTimeout(newMatch, RESET_MS);
+  const team = from.bot ? 'bots' : 'humans';
+  if (mode === 'team') score[team]++;
+  stats(to); stats(from); all({ type: 'down', id: to.id, by: from.id, head: zone === 'head' }); all(match());
+  if (mode === 'team' ? score[team] >= TEAM_WIN_AT : from.kills >= WIN_AT) {
+    winner = from.id; all({ type: 'win', id: from.id, team: mode === 'team' ? team : null });
+    resetTimer = setTimeout(newMatch, RESET_MS);
   } else to.timer = setTimeout(() => { if (!winner) spawn(to); }, RESPAWN_MS);
 }
 
@@ -87,7 +111,8 @@ wss.on('connection', (ws) => {
         if (players.size >= MAX_PLAYERS) { send(ws, { type: 'full' }); return ws.close(); }
         p = { id: nextId++, name, look: m.look, state: null, kills: 0, dead: false, safeUntil: 0, lastHit: 0, lastShot: 0 };
         heal(p);
-        send(ws, { type: 'welcome', id: p.id, players: [...players.values()].map(view) });
+        send(ws, { type: 'welcome', id: p.id, players: everyone().map(view) });
+        send(ws, match());
         players.set(ws, p);
         console.log(`join ${p.id} ${name} (${players.size} online)`);
       }
@@ -101,7 +126,10 @@ wss.on('connection', (ws) => {
       p.lastShot = Date.now(); p.safeUntil = 0;           // shooting gives up the spawn shield
       others(ws, { type: 'shot', id: p.id, from: m.from, to: m.to });
     } else if (m.type === 'hit' && p) {
-      hit(p, [...players.values()].find((q) => q.id === m.id), m.zone);
+      hit(p, everyone().find((q) => q.id === m.id), m.zone);
+    } else if (m.type === 'mode' && p && (m.mode === 'ffa' || m.mode === 'team') && Number.isInteger(m.bots)) {
+      const count = Math.min(MAX_BOTS, Math.max(1, m.bots));
+      if (m.mode !== mode || count !== botCount) setMode(m.mode, count);
     }
   });
 
@@ -111,7 +139,8 @@ wss.on('connection', (ws) => {
     clearTimeout(p.timer);
     players.delete(ws);
     others(ws, { type: 'left', id: p.id });
-    if (players.size < 2) for (const q of players.values()) { q.kills = 0; if (!q.dead) heal(q); stats(q); }
+    if (!players.size) setMode('ffa', botCount);            // the last person has gone: put the bots away
+    else if (everyone().length < 2) for (const q of players.values()) { q.kills = 0; if (!q.dead) heal(q); stats(q); }
     console.log(`left ${p.id} ${p.name} (${players.size} online)`);
   });
 });
@@ -123,6 +152,21 @@ setInterval(() => {
     ws.alive = false; ws.ping();
   }
 }, 10000);
+
+// Run the bots
+setInterval(() => {
+  if (!players.size) return;
+  const people = humans();
+  for (const bot of bots) {
+    if (bot.dead || winner) continue;
+    const shot = thinkBot(bot, people, TICK_MS / 1000);
+    all({ type: 'state', id: bot.id, state: bot.state });
+    if (!shot) continue;
+    bot.safeUntil = 0;
+    all({ type: 'shot', id: bot.id, from: shot.from, to: shot.to });
+    if (shot.target) hit(bot, shot.target, shot.zone);
+  }
+}, TICK_MS);
 
 process.on('SIGTERM', () => process.exit(0));
 http.listen(PORT, () => console.log(`Blocky Shooter on http://localhost:${PORT}`));

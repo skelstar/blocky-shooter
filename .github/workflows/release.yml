@@ -110,7 +110,7 @@ jobs:
         run: npm ci --prefix server
 
       - name: Check syntax
-        run: node --check server/server.js
+        run: node --check server/server.js && node --check server/bots.js
 
       - name: Resolve version
         id: version
