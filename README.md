@@ -42,7 +42,7 @@ Bots stay on the ground floor. They need the server, so there are none if you op
 The rules are at the top of `server/server.js`.
 
 ## Sounds
-Sounds are files in `sounds/`, listed in `sounds/manifest.json`. They are placeholders for now; see `sounds/README.md` for how to swap in real ones and what each name is for.
+Sounds are files in `sounds/`, listed in `sounds/manifest.json`. They are free CC0 sounds, mostly from Kenney (see `sounds/CREDITS.md`). `sounds/README.md` explains how to swap them and what each name is for.
 Anything missing falls back to the built-in synth.
 
 ## Docker
